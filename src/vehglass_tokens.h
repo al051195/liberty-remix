@@ -31,11 +31,13 @@
 //   add U.w, U.w, U.w            2 N.V
 //   mad T.xyz, U, U.w, -T        R = 2 (N.V) N - V
 //   texld T, T.xyzz, s3          the traced reflection along R (a ray query from P)
-//   lrp D.xyz, T.w, T, D         its colour where a ray hit (a 1)
+//   lrp D.xyz, T.w, T, D         its colour (a hit's, or the sky behind a miss's)
 // and after the mul_sat:
 //   max h, h, T.w                no horizon fade there
-// and dcl_2d s3 with the other declarations (39 tokens). Where nothing was
-// hit (a 0) the shader computes what it did. R is made again rather than
+// and dcl_2d s3 with the other declarations (39 tokens). Where no ray was
+// traced (a 0: ray tracing off, or the helper lane) the shader computes what
+// it did; with a ray, a miss sees the sky, so the paraboloid is never read.
+// R is made again rather than
 // read from the shader's own: the non-skinned vertex shader (1) writes
 // TEXCOORD3 as c15 - (world position + c3), the translation added twice
 // ("add r0.xyz, r0, c3; add r1.xyz, r0, c3; add o3.xyz, -r1, c15"), so the
@@ -64,6 +66,7 @@
 #include <iterator>
 #include <vector>
 
+#include "reflection_gain.h"
 #include "runtime/gfx/device.h"
 #include "shader_ctab.h"
 #include "sun_shadow_tokens.h"
@@ -316,7 +319,7 @@ inline bool VehglassConsumer(const std::vector<uint32_t>& t, recomp::gfx::RayFor
   r.ambient_registers[1] = uint32_t(c.ambient1);
   r.up[0] = 0, r.up[1] = 0, r.up[2] = 1;
   r.diffuse_wrap = kDiffuseWrap;
-  r.output_scale = 1.0f / kTermScale;
+  r.output_scale = gtaiv_rt::ReflectionGain() / kTermScale;
   r.max_distance = kMaxDistance;
   *out = r;
   return true;

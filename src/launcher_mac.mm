@@ -330,16 +330,17 @@ constexpr CGFloat kWindowWidth = 760, kNoteWidth = 520;
   self.shadows = [self popup:@[ @"As in the game", @"High (twice the resolution)" ]
                     selected:std::clamp<NSInteger>([d integerForKey:kShadowsKey], 0, 1)];
   NSTextField* shadowNote = [NSTextField labelWithString:@"Sharper shadow edges; about 3 ms of GPU time a frame."];
-  self.reflections = [self popup:@[ @"As in the game", @"High (twice the resolution)" ]
+  self.reflections = [self popup:@[ @"As in the game", @"High (four times the resolution)" ]
                         selected:std::clamp<NSInteger>([d integerForKey:kReflectionsKey], 0, 1)];
   NSTextField* reflNote = [NSTextField labelWithString:@"Sharper reflections on water and cars."];
   // (Shown only where the GPU traces rays in hardware, below.)
-  self.rayTracing = [self popup:@[ @"Off", @"Shadows", @"Shadows and reflections" ] selected:RayTracingIndex(d)];
+  self.rayTracing = [self popup:@[ @"Off", @"Shadows", @"Shadows and reflections", @"Reflections only" ] selected:RayTracingIndex(d)];
   NSTextField* rayNote = [NSTextField
       wrappingLabelWithString:@"Shadows: sun, street-light and headlight shadows traced by the GPU. Shadows and "
                               @"reflections: also reflections on wet streets, windows and car glass. "
-                              @"Experimental and heavy: off by default, shown on Macs whose GPU traces rays "
-                              @"(M3 and newer); best with TAA."];
+                              @"Reflections only: the reflections without the traced shadows (the game's own "
+                              @"shadows stay). Experimental and heavy: off by default, shown on Macs whose GPU "
+                              @"traces rays (M3 and newer); best with TAA."];
   self.fov = [self popup:@[ @"As in the game", @"+5°", @"+10°", @"+15°", @"+20°" ]
                 selected:std::clamp<NSInteger>([d integerForKey:kFovKey], 0, 4)];
   NSTextField* fovNote = [NSTextField labelWithString:@"A wider view for wide and ultrawide screens."];

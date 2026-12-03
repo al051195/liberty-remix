@@ -91,6 +91,8 @@ void GtaivShaderTokens(std::vector<uint32_t>& tokens);
 bool GtaivRayShadowConsumer(const std::vector<uint32_t>& tokens, recomp::gfx::RayShadow* out);
 bool GtaivRayForwardShadowConsumer(const std::vector<uint32_t>& tokens, recomp::gfx::RayForwardShadow* out);
 bool GtaivRayReflectionConsumer(const std::vector<uint32_t>& tokens, recomp::gfx::RayReflection* out);
+// The sky a reflection that misses sees (ff_shaders.cpp's sky colours).
+bool GtaivRaySky(recomp::gfx::RaySky* out);
 bool GtaivRayForwardReflectionConsumer(const std::vector<uint32_t>& tokens, recomp::gfx::RayForwardReflection* out);
 bool GtaivRayDenoiseConsumer(const std::vector<uint32_t>& tokens, recomp::gfx::RayDenoise* out);
 bool GtaivRayLightVolumeConsumer(const std::vector<uint32_t>& tokens, recomp::gfx::RayLightVolume* out);
@@ -327,6 +329,10 @@ int main(int argc, char** argv) {
   // albedo of what they hit: the G-buffer shaders' diffuse at s0 and
   // TEXCOORD0, x86recomp's default, so no ray_albedo_source).
   game.ray_reflection_consumer = GtaivRayReflectionConsumer;
+  // The sky a reflection that misses sees: the game's own sky colours, so a
+  // miss is a sharp sky at every resolution (RayTracing::sky;
+  // GTAIV_RT_SKY=0 makes it the scene's ambient instead).
+  game.ray_sky = GtaivRaySky;
   // Vehicle glass, drawn after the lighting, traces its reflections itself
   // (ray queries in its pixel shaders, where the GPU has them from render
   // pipelines).

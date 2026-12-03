@@ -90,6 +90,19 @@ struct Scene {
   int hour = -1, weather = -1;
 };
 
+// GTAIV_BENCH_HOLD=<frames>: after the scene is placed, put the player back
+// where the bench put it every that many frames (0, the default: not at
+// all), so a script or the AI cannot walk him off it and two runs of a
+// scene show the same camera. The camera is set once, behind him, as the
+// bench always did: it settles on the same pose in both runs.
+int Hold() {
+  static const int hold = [] {
+    const char* e = std::getenv("GTAIV_BENCH_HOLD");
+    return e ? std::atoi(e) : 0;
+  }();
+  return hold > 0 ? hold : 0;
+}
+
 const Scene& Config() {
   static const Scene s = [] {
     Scene s;
@@ -204,6 +217,9 @@ void f_008A1860(Ctx& c) {
       Native(c, base, SET_CAM_BEHIND_PED, {ped});
       WarnF("gtaiv: bench: player placed at %.2f,%.2f,%.2f heading %.1f\n", s.x, s.y, s.z,
             s.heading);
+    } else if (const int hold = Hold(); hold && frames % uint32_t(hold) == 0) {
+      Native(c, base, SET_CHAR_COORDINATES, {ped, Bits(s.x), Bits(s.y), Bits(s.z)});
+      Native(c, base, SET_CHAR_HEADING, {ped, Bits(s.heading)});
     } else if (frames % 240 == 0) {
       Native(c, base, GET_CHAR_COORDINATES, {ped, base + kOut, base + kOut + 4, base + kOut + 8});
       Native(c, base, GET_CHAR_HEADING, {ped, base + kOut + 12});

@@ -34,6 +34,7 @@
 #include <cstdlib>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <mutex>
 #include <string>
 #include <cctype>
@@ -61,6 +62,9 @@
 namespace recomp::gen {
 
 bool FfShadersOn();  // update_folder.cpp
+// The game's sky colours (ff_shaders.cpp), for the sky a reflection that
+// misses sees.
+bool FfSkyConstants(float sky[4], float azimuth[4], float east[4], float sun[4]);
 
 using namespace hook;
 
@@ -472,6 +476,29 @@ bool GtaivRayShadowConsumer(const std::vector<uint32_t>& tokens, recomp::gfx::Ra
 // where and what from (reflection_tokens.h).
 bool GtaivRayReflectionConsumer(const std::vector<uint32_t>& tokens, recomp::gfx::RayReflection* out) {
   return gtaiv_reflection::ReflectionConsumer(tokens, out);
+}
+
+// The sky a reflection ray that misses sees (RayReflection's kernel; the
+// device asks for it as it traces): the game's own sky colours, as its sky
+// shader last set them (ff_shaders.cpp), so a miss is a sharp sky at every
+// resolution instead of a sample of the game's low-resolution environment
+// map. Off with GTAIV_RT_SKY=0 (a miss is the scene's ambient then);
+// GTAIV_RT_SKY_GAIN scales it against the real sky.
+bool GtaivRaySky(recomp::gfx::RaySky* out) {
+  static const bool on = OptionOn("GTAIV_RT_SKY", true);
+  static const float gain = [] {
+    const char* e = std::getenv("GTAIV_RT_SKY_GAIN");
+    const float g = e && *e ? float(std::atof(e)) : 1.0f;
+    return g > 0.0f && std::isfinite(g) ? g : 1.0f;
+  }();
+  if (!on || !recomp::gen::FfSkyConstants(out->sky, out->azimuth, out->east, out->sun)) return false;
+  for (int k = 0; k < 3; k++) {
+    out->sky[k] *= gain;
+    out->azimuth[k] *= gain;
+    out->east[k] *= gain;
+    out->sun[k] *= gain;
+  }
+  return true;
 }
 
 // The sun pass's shaders GtaivShaderTokens gave the occlusion's read, and

@@ -261,6 +261,7 @@ constexpr const char* kSkyParams[] = {"AzimuthColor", "AzimuthHeight", "AzimuthC
 constexpr int kSkyCount = 9;
 std::mutex g_sky_mu;
 float g_sky[kSkyCount][4];
+bool g_sky_seen = false;  // the game has set them at least once
 std::unordered_map<uint32_t, std::array<int32_t, kSkyCount>> g_sky_index;  // by grmShaderInfo
 
 void SkyConstants(Ctx& c) {
@@ -307,40 +308,97 @@ void CascadeTables() {
 
 }  // namespace
 
+namespace {
+
+// Whether the game's sky constants are captured for the rays: the sky a
+// reflection that misses sees (RayReflection::sky), whether or not the
+// extended shaders are on (GTAIV_RT set to anything but off).
+bool SkyWanted() {
+  static const bool on = [] {
+    const char* e = std::getenv("GTAIV_RT");
+    return e && *e && std::strcmp(e, "off") != 0;
+  }();
+  return on;
+}
+
+// Whether `info` is the sky's shader (gta_atmoscatt_clouds.fxc). SetParam
+// is called for every parameter of every draw, so each shader info is
+// classified once (a small direct-mapped cache, the game drawing on one
+// thread) and the path looked at only the first time.
+bool IsSkyShader(uint32_t info) {
+  static uint32_t keys[64] = {};
+  static bool is_sky[64] = {};
+  const uint32_t slot = (info >> 4) & 63;
+  if (keys[slot] == info) return is_sky[slot];
+  bool sky = false;
+  if (const uint32_t path = Rd32(info + 0x20)) {
+    std::string_view name(reinterpret_cast<const char*>(GPtr(path)));
+    name = name.substr(name.find_last_of("/\\") + 1);
+    sky = name == "gta_atmoscatt_clouds.fxc";
+  }
+  keys[slot] = info;
+  is_sky[slot] = sky;
+  return sky;
+}
+
+}  // namespace
+
+// The game's sky colours, as its sky shader last set them (g_sky, what
+// SkyConstants gives the extended shaders): the sky a reflection ray that
+// misses sees. False until the game has set them once (a loading screen,
+// before the sky draws). Each is rgb, w a scale: SkyColor's HDRExposure,
+// AzimuthHeight, AzimuthStrength, SunColor's HDRSunExposure.
+bool FfSkyConstants(float sky[4], float azimuth[4], float east[4], float sun[4]) {
+  std::lock_guard<std::mutex> l(g_sky_mu);
+  if (!g_sky_seen) return false;
+  for (int k = 0; k < 3; k++) {
+    azimuth[k] = g_sky[0][k];
+    east[k] = g_sky[2][k];
+    sky[k] = g_sky[4][k];
+    sun[k] = g_sky[6][k];
+  }
+  azimuth[3] = g_sky[1][0];  // AzimuthHeight
+  east[3] = g_sky[3][0];     // AzimuthStrength
+  sky[3] = g_sky[5][0];      // HDRExposure
+  sun[3] = g_sky[7][0];      // HDRSunExposure
+  return true;
+}
+
 void f_0040B280_lifted(Ctx& c);
 void f_0040B280(Ctx& c) {
-  if (FfShadersOn()) {
+  if (FfShadersOn() || SkyWanted()) {
     const uint32_t info = c.ecx, index = Rd32(c.esp + 8), data = Rd32(c.esp + 12);
     const uint32_t path = Rd32(info + 0x20);
-    if (path && data && (Rd32(info + 0x0C) & 0xFFFF)) {
-      std::string_view name(reinterpret_cast<const char*>(GPtr(path)));
-      name = name.substr(name.find_last_of("/\\") + 1);
-      if (name == "gta_atmoscatt_clouds.fxc") {
-        std::array<int32_t, kSkyCount>* idx;
-        {
-          std::lock_guard<std::mutex> l(g_sky_mu);
-          auto it = g_sky_index.find(info);
-          idx = it == g_sky_index.end() ? nullptr : &it->second;
-        }
-        if (!idx) {
-          std::array<int32_t, kSkyCount> found;
-          Saved keep(c);
-          for (int i = 0; i < kSkyCount; i++) {
-            const uint32_t len = uint32_t(std::strlen(kSkyParams[i])) + 1;
-            c.esp -= 32;
-            std::memcpy(GPtr(c.esp), kSkyParams[i], len);
-            c.ecx = info;
-            found[i] = int32_t(CallGuest(c, 0x0040AE60, {c.esp, 1}));
-            c.esp += 32;
-          }
-          c.ecx = info;
-          std::lock_guard<std::mutex> l(g_sky_mu);
-          idx = &(g_sky_index[info] = found);
-        }
+    if (path && data && (Rd32(info + 0x0C) & 0xFFFF) && IsSkyShader(info)) {
+      std::array<int32_t, kSkyCount>* idx;
+      {
         std::lock_guard<std::mutex> l(g_sky_mu);
-        for (int i = 0; i < kSkyCount; i++)
-          if ((*idx)[i] > 0 && uint32_t((*idx)[i]) == index) std::memcpy(g_sky[i], GPtr(data), 16);
+        auto it = g_sky_index.find(info);
+        idx = it == g_sky_index.end() ? nullptr : &it->second;
       }
+      if (!idx) {
+        std::array<int32_t, kSkyCount> found;
+        Saved keep(c);
+        for (int i = 0; i < kSkyCount; i++) {
+          const uint32_t len = uint32_t(std::strlen(kSkyParams[i])) + 1;
+          c.esp -= 32;
+          std::memcpy(GPtr(c.esp), kSkyParams[i], len);
+          c.ecx = info;
+          found[i] = int32_t(CallGuest(c, 0x0040AE60, {c.esp, 1}));
+          c.esp += 32;
+        }
+        c.ecx = info;
+        std::lock_guard<std::mutex> l(g_sky_mu);
+        idx = &(g_sky_index[info] = found);
+      }
+      std::lock_guard<std::mutex> l(g_sky_mu);
+      bool copied = false;
+      for (int i = 0; i < kSkyCount; i++)
+        if ((*idx)[i] > 0 && uint32_t((*idx)[i]) == index) {
+          std::memcpy(g_sky[i], GPtr(data), 16);
+          copied = true;
+        }
+      if (copied) g_sky_seen = true;
     }
   }
   f_0040B280_lifted(c);

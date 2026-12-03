@@ -28,7 +28,7 @@ export GTAIV_GAME_DIR
 say "Build tools"
 xcode-select -p >/dev/null 2>&1 || die "install the Xcode Command Line Tools first: xcode-select --install"
 command -v brew >/dev/null 2>&1 || die "install Homebrew first: https://brew.sh"
-brew install cmake ninja sdl3 ffmpeg llvm@22 glslang spirv-cross python
+brew install cmake ninja pkgconf sdl3 ffmpeg llvm@22 glslang spirv-cross python
 
 say "x86recomp"
 pin=$(cut -d' ' -f2 X86RECOMP)

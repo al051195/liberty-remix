@@ -15,11 +15,12 @@
 // PatchReflectionLookup adds, after the texldl (D its destination, h and f
 // the two fades' scalars):
 //   texld r8, v0, s3             the traced reflections at this pixel
-//   lrp D.xyz, r8.w, r8, D       their colour where a ray hit (a 1)
+//   lrp D.xyz, r8.w, r8, D       their colour (a hit's, or the sky behind a miss's)
 //   max h, h, r8.w               and no horizon fade there
 //   max f, f, r8.w               nor distance fade
-// and dcl_2d s3 with the other declarations. Where nothing was hit (a 0)
-// the shader computes what it did. The game's own weighting (Fresnel, the
+// and dcl_2d s3 with the other declarations. Where no ray was traced (a 0:
+// ray tracing off) the shader computes what it did; with a ray, a miss sees
+// the sky, so the paraboloid is never read. The game's own weighting (Fresnel, the
 // specular intensity, the vertex colour, the 10) still applies: the
 // renderer writes the reflected light over 10 (RayReflection::
 // output_scale). r8 and s3 are used by none of these shaders (checked).
@@ -40,6 +41,7 @@
 #include <iterator>
 #include <vector>
 
+#include "reflection_gain.h"
 #include "runtime/gfx/device.h"
 #include "shader_ctab.h"
 #include "sun_shadow_tokens.h"
@@ -273,7 +275,7 @@ inline bool ReflectionConsumer(const std::vector<uint32_t>& t, recomp::gfx::RayR
   r.ambient_registers[1] = uint32_t(c.ambient1);
   r.up[0] = 0, r.up[1] = 0, r.up[2] = 1;
   r.diffuse_wrap = kDiffuseWrap;
-  r.output_scale = 1.0f / kTermScale;
+  r.output_scale = gtaiv_rt::ReflectionGain() / kTermScale;
   r.max_distance = kMaxDistance;
   if (c.stencil >= 0) {
     r.wet_slope = kWetSlope;

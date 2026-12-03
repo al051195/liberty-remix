@@ -348,11 +348,12 @@ inline NSDictionary* TvDefaults() {
 }
 
 // The ray tracing choice (kRayTracingKey) as the game gets it and the
-// launchers show it (Off, Shadows, Reflections): the stored value if it is
-// one of 0 (off), 1 (shadows) and 2 (reflections), else 0.
+// launchers show it (Off, Shadows, Shadows and reflections, Reflections
+// only): the stored value if it is one of 0 (off), 1 (shadows), 2
+// (reflections) and 3 (reflections only), else 0.
 inline NSInteger RayTracingIndex(NSUserDefaults* d) {
   const NSInteger v = [d integerForKey:kRayTracingKey];
-  return v >= 0 && v <= 2 ? v : 0;
+  return v >= 0 && v <= 3 ? v : 0;
 }
 
 // The options as the game reads them: environment variables of this process.
@@ -394,10 +395,12 @@ void ApplyOptions(NSUserDefaults* d) {
   setenv("GTAIV_SKIP_INTRO", [d boolForKey:kSkipIntroKey] ? "1" : "0", 1);
   // Render targets made larger (RECOMP_RT_BOOST): the shadow maps (the
   // cascades' atlas 8192x2048, 2048 and 1024 maps), the reflections (512
-  // and 256).
+  // and 256). The reflections go four times up: a reflection ray that
+  // misses sees the sky (not the game's paraboloid), so these small maps
+  // only carry what the shader had before the trace.
   std::string boost;
   if ([d integerForKey:kShadowsKey] == 1) boost += "8192x2048:2,2048x2048:2,1024x1024:2,";
-  if ([d integerForKey:kReflectionsKey] == 1) boost += "512x512:2,256x256:2,";
+  if ([d integerForKey:kReflectionsKey] == 1) boost += "512x512:4,256x256:4,";
   setenv("GTAIV_FAST_LOADING", [d boolForKey:kFastLoadingKey] ? "1" : "0", 1);
   const NSInteger fov = std::clamp<NSInteger>([d integerForKey:kFovKey], 0, 4);
   if (fov) setenv("GTAIV_FOV", std::to_string(fov * 5).c_str(), 1);
@@ -406,7 +409,7 @@ void ApplyOptions(NSUserDefaults* d) {
   else setenv("RECOMP_RT_BOOST", boost.substr(0, boost.size() - 1).c_str(), 1);
   // Ray tracing (GTAIV_RT; RECOMP_RT_BOOST above is render targets): always
   // written, so that with Off a value from the shell does not reach the game.
-  static const char* const kRayTracing[] = {"off", "shadows", "reflections"};
+  static const char* const kRayTracing[] = {"off", "shadows", "reflections", "reflections-only"};
   setenv("GTAIV_RT", kRayTracing[RayTracingIndex(d)], 1);
   setenv("GTAIV_CONTINUE", [d boolForKey:kContinueKey] ? "1" : "0", 1);
   // The game's process reads the system's language itself (main.cpp).

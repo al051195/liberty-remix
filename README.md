@@ -37,7 +37,7 @@ For the iPad, the iPhone and the Apple TV, see [Install](#install).
 | **Renderer** | Metal, written for this port: drawing encoded on its own thread, geometry read in place from the game's memory, several frames in flight | the same |
 | **Frame rate** | about 125 fps indoors, 60–100 fps outdoors at 3440×1440, maximum settings, M3 Pro; no frame rate cap unless you set the launcher's frame limit (30, 60 or 120 fps) | 60 fps indoors, 45–60 outdoors at 1792×1344, iPad Air (M4) |
 | **Anti-aliasing** | TAA (default), SMAA, MetalFX temporal and SMAA + MetalFX spatial upscaling; TAA and MetalFX sharpened (AMD RCAS, off to high) | SMAA (default), TAA (sharpened as on the Mac) |
-| **Ray tracing** (experimental) | off by default; on Macs with an M3 or newer: shadows from the sun, street lamps and headlights traced by the GPU, reflections on car paint, glass and wet streets, the sun's light bounced once, fog in the low sun; about 40 fps in the city at 3440×1440 on an M3 Pro | not available |
+| **Ray tracing** (experimental) | off by default; on Macs with an M3 or newer: shadows from the sun, street lamps and headlights traced by the GPU, reflections on car paint, glass and wet streets, the sun's light bounced once, fog in the low sun (shadows only, shadows and reflections, or reflections only); about 40 fps in the city at 3440×1440 on an M3 Pro | not available |
 | **Screens** | any resolution, ultrawide included, field of view, full screen as a macOS Space with Game Mode | 1536×1152 to 2732×2048 (iPhone: half to all of its own screen), field of view |
 | **Launcher** | a window with all options before the game | a settings screen with all options and **Play** |
 | **Fixes built in** | about 100 fixes (high frame rate physics, cameras, timers, lights, mirrors, water), each a switch in the launcher | the same |
@@ -630,7 +630,7 @@ keyboard lighting, graphics API choice and plugin loaders have nothing to do.
 ## Build by hand
 
 ```bash
-brew install cmake ninja sdl3 ffmpeg llvm@22 glslang spirv-cross python
+brew install cmake ninja pkgconf sdl3 ffmpeg llvm@22 glslang spirv-cross python
 git clone --branch liberty https://github.com/Awis13/x86recomp vendor/x86recomp
 git -C vendor/x86recomp checkout "$(cut -d' ' -f2 X86RECOMP)"
 export GTAIV_GAME_DIR="/path/to/Grand Theft Auto IV"
