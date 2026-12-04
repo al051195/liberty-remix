@@ -12,19 +12,26 @@
 //   mul r0.xzw, r0.x, r1.yyzw    times the distance fade, 1 - sat(d / 100)
 //   ... times the vertex colour's red, globalScalars.w, the Fresnel term,
 //   10 (a def's constant), the sun's specular added, times 2 spec.
-// PatchReflectionLookup adds, after the texldl (D its destination, h and f
-// the two fades' scalars):
-//   texld r8, v0, s3             the traced reflections at this pixel
-//   lrp D.xyz, r8.w, r8, D       their colour (a hit's, or the sky behind a miss's)
-//   max h, h, r8.w               and no horizon fade there
-//   max f, f, r8.w               nor distance fade
-// and dcl_2d s3 with the other declarations. Where no ray was traced (a 0:
-// ray tracing off) the shader computes what it did; with a ray, a miss sees
-// the sky, so the paraboloid is never read. The game's own weighting (Fresnel, the
-// specular intensity, the vertex colour, the 10) still applies: the
-// renderer writes the reflected light over 10 (RayReflection::
-// output_scale). r8 and s3 are used by none of these shaders (checked).
-// v0 is the coordinate the shader reads its G-buffer with.
+//
+// PatchReflectionLookup does not touch that term: the game's own
+// environment map stays exactly as it was wherever no ray was traced (the
+// fallback), and the traced reflection is blended over the finished pixel
+// instead, with the renderer's own weight (reflection_weight, below). After
+// the texldl it adds only the read of the traced colour:
+//   texld r8, v0, s3             rgb the reflected light, a its weight W
+// and at the very end, after the last write of oC0's rgb (T a temp the end
+// leaves dead: the write's own source, or a free one):
+//   lrp oC0.xyz, r8.w, r8, T     oC0 = mix(the game's pixel, the trace, W)
+// with dcl_2d s3 among the declarations. W is 0 where no ray was traced
+// (ray tracing off), so the shader computes exactly what it did; with a ray
+// it is the surface's reflectivity (the kernel's: Fresnel, gloss, specular
+// intensity) times one global strength. The point of blending the finished
+// pixel (not the paraboloid sample before the game's chain) is that the
+// ~1/100 chain no longer scales the trace: the reflection is as bright as
+// what it reflects, and a strong weight replaces the surface with it
+// instead of adding 24 times its light over it.
+// r8 and s3 are used by none of these shaders (checked); v0 is the
+// coordinate the shader reads its G-buffer with.
 //
 // Found by what does not depend on register allocation (the nv6 and nv7
 // folders and pixel shaders 3 and 4 allocate theirs differently): the one
@@ -41,7 +48,6 @@
 #include <iterator>
 #include <vector>
 
-#include "reflection_gain.h"
 #include "runtime/gfx/device.h"
 #include "shader_ctab.h"
 #include "sun_shadow_tokens.h"
@@ -67,6 +73,15 @@ inline constexpr float kWetSlope = 4.0f, kWetGain = 8.0f, kWetMaxExponent = 256.
 // A ray's length at the smoothest gloss, metres (FidelityFX's 100: the
 // game's own reflection fades out by 100 m too).
 inline constexpr float kMaxDistance = 100.0f;
+// The reflectivity weight's tuning (the kernel's W = strength * Fresnel *
+// factor * distance fade): a physical mix weight. F0 is a dielectric's
+// 0.04, raised to a mirror's by the game's specular mask (cubed); Schlick's
+// Fresnel takes it to 1 at grazing; the fade is the game's
+// (1 - sat(d / 100)). The strength is one calibration: it sets how much of
+// the finished pixel the trace replaces, never how bright the reflected
+// light is (the trace travels at its own level).
+inline constexpr float kReflectionWeightStrength = 3.0f;
+inline constexpr float kReflectionWeightF0 = 0.04f;
 
 // Where the lighting shaders keep what the renderer traces with, by the
 // names in their CTAB; the stencil -1 where a shader has none.
@@ -106,6 +121,12 @@ inline bool IsTemp(uint32_t r) { return RegType(r) == 0; }
 inline uint32_t Num(uint32_t r) { return r & 0x7FF; }
 inline uint32_t Swizzle(uint32_t r) { return (r >> 16) & 0xFF; }
 inline uint32_t Modifier(uint32_t r) { return (r >> 24) & 0xF; }
+// A destination token's write mask and result modifier (a source's field at
+// the same bits is its swizzle).
+inline uint32_t Mask(uint32_t r) { return (r >> 16) & 0xF; }
+inline uint32_t DstModifier(uint32_t r) { return (r >> 20) & 0xF; }
+// Whether r names oC0 (the colour output).
+inline bool IsColorOut(uint32_t r) { return RegType(r) == 8 && Num(r) == 0; }
 
 // Whether parameter token r names sampler s.
 inline bool IsSampler(uint32_t r, uint32_t s) { return RegType(r) == 10 && Num(r) == s; }
@@ -141,6 +162,8 @@ struct Anchor {
   uint32_t h = 0, hc = 0, f = 0, fc = 0;  // the fades' temps and components
   uint32_t coord = 0;  // the G-buffer reads' coordinate (a source token)
   size_t last_dcl = 0; // the first token after the last declaration
+  size_t end = 0;      // the last write of oC0's rgb (the pixel's colour)
+  uint32_t end_temp = 0;  // a temp that write can go to (dead after it)
 };
 
 // The anchor in `t` (a ps_3_0 whose CTAB names what ReadCtab wants), and
@@ -185,6 +208,34 @@ inline bool Find(const std::vector<uint32_t>& t, Anchor* a) {
   // (The first mul must not write f: the max put before it would be lost.)
   const uint32_t x = t[m1 + 1];
   if (Num(x) == Num(t[m2 + 2]) && ((x >> 16) & (1u << uint32_t(Scalar(t[m2 + 2])))) != 0) return false;
+  // The last write of oC0's rgb, and a temp it can go to instead: one of
+  // its own sources that nothing after it touches (the alpha's mov is the
+  // only instruction left), else a temp the shader never uses.
+  size_t end = 0, end_k = 0;
+  for (size_t k = 0; k < at.size(); k++) {
+    const size_t j = at[k];
+    if (Op(t[j]) == kDcl || Op(t[j]) == kDef || Op(t[j]) == kDefi || Op(t[j]) == kDefb) continue;
+    const uint32_t d2 = t[j + 1];
+    if (IsColorOut(d2) && (Mask(d2) & 7u) == 7u && DstModifier(d2) == 0) end = j, end_k = k;
+  }
+  if (!end || end <= i) return false;
+  int spare = -1;
+  for (size_t j = 2; j <= Len(t[end]) && end + j < t.size() && spare < 0; j++) {
+    const uint32_t r = t[end + j];
+    if (!IsTemp(r) || Num(r) == kTemp) continue;
+    bool later = false;
+    for (size_t k = end_k + 1; k < at.size() && !later; k++) {
+      const size_t j2 = at[k];
+      if (Op(t[j2]) == kDcl || Op(t[j2]) == kDef || Op(t[j2]) == kDefi || Op(t[j2]) == kDefb) continue;
+      for (size_t q = 1; q <= Len(t[j2]); q++)
+        if (IsTemp(t[j2 + q]) && Num(t[j2 + q]) == Num(r)) later = true;
+    }
+    if (!later) spare = int(Num(r));
+  }
+  if (spare < 0)
+    for (uint32_t n = 0; n < 32 && spare < 0; n++)
+      if (n != kTemp && !Uses(t, at, n, kOutputSampler)) spare = int(n);
+  if (spare < 0) return false;
   a->texldl = i;
   a->after = i + 4;
   a->dest = Num(d);
@@ -192,6 +243,8 @@ inline bool Find(const std::vector<uint32_t>& t, Anchor* a) {
   a->hc = uint32_t(Scalar(t[m1 + 2]));
   a->f = Num(t[m2 + 2]);
   a->fc = uint32_t(Scalar(t[m2 + 2]));
+  a->end = end;
+  a->end_temp = uint32_t(spare);
   return a->last_dcl <= a->texldl;
 }
 
@@ -200,22 +253,26 @@ inline uint32_t TempDst(uint32_t n, uint32_t mask) { return 0x80000000u | mask <
 
 }  // namespace detail
 
-// The reflections' blend after the paraboloid's sample (above). False, the
-// tokens untouched, unless the shader is one of those: the CTAB's
-// ParabSampler read once, by a texldl followed by the two fades' muls, r8
-// and s3 unused.
+// The reflections' blend (above). False, the tokens untouched, unless the
+// shader is one of those: the CTAB's ParabSampler read once, by a texldl
+// followed by the two fades' muls, r8 and s3 unused, and a last write of
+// oC0's rgb whose value can go to a dead temp first.
 inline bool PatchReflectionLookup(std::vector<uint32_t>& t) {
   using namespace detail;
   Anchor a;
   if (!Find(t, &a)) return false;
-  const uint32_t w = Temp(kTemp, 0xFF);  // r8.w
-  const uint32_t blend[] = {
-      0x03000042u, TempDst(kTemp, 0xF), a.coord, 0xA0E40800u | kOutputSampler,    // texld r8, v0, s3
-      0x04000012u, TempDst(a.dest, 0x7), w, Temp(kTemp, 0xE4), Temp(a.dest, 0xE4),  // lrp D.xyz, r8.w, r8, D
-      0x0300000Bu, TempDst(a.h, 1u << a.hc), Temp(a.h, a.hc * 0x55), w,             // max h, h, r8.w
-      0x0300000Bu, TempDst(a.f, 1u << a.fc), Temp(a.f, a.fc * 0x55), w,             // max f, f, r8.w
+  // The game's term is left alone: only the trace is read here, and the
+  // mix over the finished pixel happens after its last write.
+  const uint32_t lookup[] = {
+      0x03000042u, TempDst(kTemp, 0xF), a.coord, 0xA0E40800u | kOutputSampler,  // texld r8, v0, s3
   };
-  t.insert(t.begin() + std::ptrdiff_t(a.after), std::begin(blend), std::end(blend));
+  const uint32_t mix[] = {
+      0x04000012u, 0x80070800u, Temp(kTemp, 0xFF), Temp(kTemp, 0xE4), Temp(a.end_temp, 0xE4),  // lrp oC0.xyz, r8.w, r8, T
+  };
+  // (Inserted from the end back, so the earlier places stay where they are.)
+  t[a.end + 1] = 0x80000000u | (7u << 16) | a.end_temp;  // the pixel to T.xyz
+  t.insert(t.begin() + std::ptrdiff_t(a.end + 1 + Len(t[a.end])), std::begin(mix), std::end(mix));
+  t.insert(t.begin() + std::ptrdiff_t(a.after), std::begin(lookup), std::end(lookup));
   const uint32_t dcl[] = {0x0200001Fu, 0x90000000u, 0xA00F0800u | kOutputSampler};  // dcl_2d s3
   t.insert(t.begin() + std::ptrdiff_t(a.last_dcl), std::begin(dcl), std::end(dcl));
   return true;
@@ -223,7 +280,7 @@ inline bool PatchReflectionLookup(std::vector<uint32_t>& t) {
 
 // Whether `t` is a shader PatchReflectionLookup made: the CTAB's
 // ParabSampler read by one texldl, followed at once by the one read of s3
-// (into r8), s3 declared 2D.
+// (into r8), s3 declared 2D, and one lrp of oC0.xyz from r8.w.
 inline bool IsPatchedReflectionShader(const std::vector<uint32_t>& t) {
   using namespace detail;
   if (t.size() < 2 || t[0] != 0xFFFF0300u) return false;
@@ -232,7 +289,7 @@ inline bool IsPatchedReflectionShader(const std::vector<uint32_t>& t) {
   const int parab = ctab.parab;
   std::vector<size_t> at;
   if (!Instructions(t, &at)) return false;
-  size_t reads = 0, after = 0, dcls = 0;
+  size_t reads = 0, after = 0, dcls = 0, mixes = 0;
   for (size_t k = 0; k < at.size(); k++) {
     const size_t i = at[k];
     if (Op(t[i]) == kDcl && Len(t[i]) == 2 && t[i + 1] == 0x90000000u && IsSampler(t[i + 2], kOutputSampler)) dcls++;
@@ -242,8 +299,12 @@ inline bool IsPatchedReflectionShader(const std::vector<uint32_t>& t) {
           IsSampler(t[at[k - 1] + 3], uint32_t(parab)))
         after++;
     }
+    // lrp oC0.xyz, r8.w, r8, T
+    if (Op(t[i]) == 0x12u && Len(t[i]) == 4 && IsColorOut(t[i + 1]) && Mask(t[i + 1]) == 7u &&
+        t[i + 2] == Temp(kTemp, 0xFF) && t[i + 3] == Temp(kTemp, 0xE4))
+      mixes++;
   }
-  return reads == 1 && after == 1 && dcls == 1;
+  return reads == 1 && after == 1 && dcls == 1 && mixes == 1;
 }
 
 // The consumer's answer (GameConfig::ray_reflection_consumer) for a
@@ -275,7 +336,11 @@ inline bool ReflectionConsumer(const std::vector<uint32_t>& t, recomp::gfx::RayR
   r.ambient_registers[1] = uint32_t(c.ambient1);
   r.up[0] = 0, r.up[1] = 0, r.up[2] = 1;
   r.diffuse_wrap = kDiffuseWrap;
-  r.output_scale = gtaiv_rt::ReflectionGain() / kTermScale;
+  // The trace is blended over the finished pixel (not added to the game's
+  // ~1/100 environment chain): it travels at its own level.
+  r.output_scale = 1.0f;
+  r.weight_strength = kReflectionWeightStrength;
+  r.weight_f0 = kReflectionWeightF0;
   r.max_distance = kMaxDistance;
   if (c.stencil >= 0) {
     r.wet_slope = kWetSlope;

@@ -132,7 +132,8 @@ Tokens Synthetic(const Synth& o, Tokens* head = nullptr, Tokens* middle = nullpt
     Add(t, {0x03000005, 0x800D0000, 0x80000000, 0x80E50002});  // mul r0.xzw, r0.x, r2.yyzw
   else
     Add(t, {0x03000005, 0x800D0000, 0x80000000, 0x80E50001});  // mul r0.xzw, r0.x, r1.yyzw
-  Add(t, {0x02000001, 0x800F0800, 0x80E40000});  // mov oC0, r0
+  Add(t, {0x04000004, 0x80070800, 0x80E40001, 0x80E40001, 0x80E40000});  // mad oC0.xyz, r1, r1, r0
+  Add(t, {0x02000001, 0x80080800, 0x80FF0000});  // mov oC0.w, r0.w
   Add(t, {0x0000FFFF});
   if (tail) tail->assign(t.begin() + std::ptrdiff_t(at), t.end());
   return t;
@@ -145,13 +146,15 @@ void SyntheticChecks() {
   Add(want, {0x0200001F, 0x90000000, 0xA00F0803});  // dcl_2d s3
   want.insert(want.end(), middle.begin(), middle.end());
   Add(want, {0x03000042, 0x800F0008, 0x90E40000, 0xA0E40803});              // texld r8, v0, s3
-  Add(want, {0x04000012, 0x80070003, 0x80FF0008, 0x80E40008, 0x80E40003});  // lrp r3.xyz, r8.w, r8, r3
-  Add(want, {0x0300000B, 0x80040000, 0x80AA0000, 0x80FF0008});              // max r0.z, r0.z, r8.w
-  Add(want, {0x0300000B, 0x80010000, 0x80000000, 0x80FF0008});              // max r0.x, r0.x, r8.w
-  want.insert(want.end(), tail.begin(), tail.end());
+  Add(want, {0x03000005, 0x800E0001, 0x80AA0000, 0x80900003});              // mul r1.yzw, r0.z, r3.xxyz
+  Add(want, {0x03000005, 0x800D0000, 0x80000000, 0x80E50001});              // mul r0.xzw, r0.x, r1.yyzw
+  Add(want, {0x04000004, 0x80070001, 0x80E40001, 0x80E40001, 0x80E40000});  // mad r1.xyz, r1, r1, r0
+  Add(want, {0x04000012, 0x80070800, 0x80FF0008, 0x80E40008, 0x80E40001});  // lrp oC0.xyz, r8.w, r8, r1
+  Add(want, {0x02000001, 0x80080800, 0x80FF0000});                          // mov oC0.w, r0.w
+  Add(want, {0x0000FFFF});
   const bool patched = gr::PatchReflectionLookup(t);
   Check(patched && t == want,
-        "synthetic: dcl_2d s3, then after the texldl the read of s3, the blend and the fades' max");
+        "synthetic: dcl_2d s3, the read of s3 after the texldl, and the mix after the last oC0 write");
   Check(gr::IsPatchedReflectionShader(t) && !gr::IsPatchedReflectionShader(Synthetic({})),
         "synthetic: the consumer takes the patched shader, not the original");
   Tokens again = t;
@@ -336,16 +339,22 @@ void GameChecks(const char* game) {
           r.spec_channel == 0 && r.gloss_channel == 1 && r.exponent_scale == 512 && r.blur_register == 72 &&
           r.blur_component == 0 && r.light_register == 17 && !r.toward_light && r.colour_register == 18 &&
           r.ambient_registers[0] == 37 && r.ambient_registers[1] == 38 && r.up[2] == 1 && r.diffuse_wrap == 0.25f &&
-          r.output_scale == 0.1f && r.max_distance == 100 &&
+          r.output_scale == 1.0f && r.max_distance == 100 && r.weight_strength == 3.0f &&
+          r.weight_f0 == 0.04f &&
           (wet ? r.wet_slope == 4 && r.wet_gain == 8 && r.wet_max_exponent == 256 && r.wet_register == 72 &&
                      r.wet_component == 1 && r.stencil_sampler == 5
                : r.wet_slope == 0 && r.stencil_sampler == 16);
       const bool shape = dcls0 == 0 && reads0 == 0 && texldl0 == 1 && dcls == 1 && reads == 1 && texldl == 1 &&
-                         t.size() == f.tokens.size() + 20 && gr::IsPatchedReflectionShader(t) &&
+                         t.size() == f.tokens.size() + 12 && gr::IsPatchedReflectionShader(t) &&
                          !gr::PatchReflectionLookup(again) && TimesTen(f.tokens, parab);
       recomp::hlsl::Program prog;
       std::string err;
       const bool translated = recomp::hlsl::TranslateBytecode(t.data(), t.size(), &prog, &err);
+      if (std::getenv("GTAIV_DUMP_SHADER") && std::string(folder) == "win32_30") {
+        for (const auto& k : prog.constants)
+          std::printf("c%-3u %s (%u)\n", k.index, k.name.c_str(), k.count);
+        std::printf("=== %s ps%d ===\n%s\n", folder, f.index, prog.glsl.c_str());
+      }
       if (!translated) std::printf("  %s ps%d: %s\n", folder, f.index, err.c_str());
       if (!shape || !ctab)
         std::printf("  %s ps%d: s3 declared %d read %d, texldl %d, %zu tokens -> %zu, ctab %d, times ten %d\n",

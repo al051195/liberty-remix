@@ -183,7 +183,7 @@ void TestRayTracing() {
   const struct {
     NSInteger stored;
     const char* want;
-  } kCases[] = {{0, "off"}, {1, "shadows"}, {2, "reflections"}, {3, "off"}, {-1, "off"}, {5, "off"}};
+  } kCases[] = {{0, "off"}, {1, "shadows"}, {2, "reflections"}, {3, "reflections-only"}, {-1, "off"}, {5, "off"}};
   for (const auto& c : kCases) {
     setenv("GTAIV_RT", "shadows", 1);
     [d setInteger:c.stored forKey:kRayTracingKey];

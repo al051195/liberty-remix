@@ -236,7 +236,8 @@ void SyntheticChecks() {
   recomp::gfx::RayForwardReflection r;
   Check(gv::VehglassConsumer(t, &r) && r.sampler == 3 && r.origin_input == 4 && r.light_register == 17 &&
             !r.toward_light && r.colour_register == 18 && r.ambient_registers[0] == 37 &&
-            r.ambient_registers[1] == 38 && r.up[2] == 1 && r.diffuse_wrap == 0.25f && r.output_scale == 0.1f &&
+            r.ambient_registers[1] == 38 && r.up[2] == 1 && r.diffuse_wrap == 0.25f &&
+            r.output_scale == gtaiv_rt::ReflectionGain() / gv::kTermScale &&
             r.max_distance == 100 && !gv::VehglassConsumer(Synthetic({}), &r) &&
             !gv::VehglassConsumer(Synthetic(no_colour), &r),
         "synthetic: the consumer's answer for the patched shader only");
@@ -365,7 +366,7 @@ bool GlassChecks(const char* folder, const Fragment& f, const Tokens& t) {
                     gv::VehglassConsumer(t, &r) && r.sampler == 3 && r.origin_input == 4 && r.light_register == 17 &&
                     !r.toward_light && r.colour_register == 18 && r.ambient_registers[0] == 37 &&
                     r.ambient_registers[1] == 38 && r.up[2] == 1 && r.diffuse_wrap == 0.25f &&
-                    r.output_scale == 0.1f && r.max_distance == 100;
+                    r.output_scale == gtaiv_rt::ReflectionGain() / gv::kTermScale && r.max_distance == 100;
   gv::Ctab c;
   const bool inputs = gv::ReadCtab(f.tokens, &c) && c.eye == 15 && c.origin == 4 && c.normal == 1 &&
                       Reads(f.tokens, 2, 15) && Reads(f.tokens, 1, 1);
