@@ -14,7 +14,7 @@ namespace gtaiv_rt {
 inline float ReflectionGain() {
   static const float gain = [] {
     const char* e = std::getenv("RECOMP_RT_REFL_GAIN");
-    const float g = e ? float(std::atof(e)) : 2.0f;
+    const float g = e ? float(std::atof(e)) : 2.5f;
     return g > 0.0f ? g : 2.0f;
   }();
   return gain;

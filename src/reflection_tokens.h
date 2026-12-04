@@ -80,7 +80,7 @@ inline constexpr float kMaxDistance = 100.0f;
 // (1 - sat(d / 100)). The strength is one calibration: it sets how much of
 // the finished pixel the trace replaces, never how bright the reflected
 // light is (the trace travels at its own level).
-inline constexpr float kReflectionWeightStrength = 3.0f;
+inline constexpr float kReflectionWeightStrength = 2.5f;
 inline constexpr float kReflectionWeightF0 = 0.04f;
 
 // Where the lighting shaders keep what the renderer traces with, by the

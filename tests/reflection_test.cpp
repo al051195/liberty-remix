@@ -339,7 +339,7 @@ void GameChecks(const char* game) {
           r.spec_channel == 0 && r.gloss_channel == 1 && r.exponent_scale == 512 && r.blur_register == 72 &&
           r.blur_component == 0 && r.light_register == 17 && !r.toward_light && r.colour_register == 18 &&
           r.ambient_registers[0] == 37 && r.ambient_registers[1] == 38 && r.up[2] == 1 && r.diffuse_wrap == 0.25f &&
-          r.output_scale == 1.0f && r.max_distance == 100 && r.weight_strength == 3.0f &&
+          r.output_scale == 1.0f && r.max_distance == 100 && r.weight_strength == 2.5f &&
           r.weight_f0 == 0.04f &&
           (wet ? r.wet_slope == 4 && r.wet_gain == 8 && r.wet_max_exponent == 256 && r.wet_register == 72 &&
                      r.wet_component == 1 && r.stencil_sampler == 5
