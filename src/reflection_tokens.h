@@ -75,7 +75,7 @@ inline constexpr float kWetSlope = 4.0f, kWetGain = 8.0f, kWetMaxExponent = 256.
 inline constexpr float kMaxDistance = 100.0f;
 // The reflectivity weight's tuning (the kernel's W = strength * Fresnel *
 // factor * distance fade): a physical mix weight. F0 is a dielectric's
-// 0.04, raised to a mirror's by the game's specular mask (cubed); Schlick's
+// 0.04, raised to a mirror's by the game's specular mask (squared); Schlick's
 // Fresnel takes it to 1 at grazing; the fade is the game's
 // (1 - sat(d / 100)). The strength is one calibration: it sets how much of
 // the finished pixel the trace replaces, never how bright the reflected
