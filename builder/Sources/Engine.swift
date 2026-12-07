@@ -3,6 +3,7 @@
 // puts Liberty Pro Max.app in Applications.
 
 import AppKit
+import CryptoKit
 import Foundation
 
 enum Check: Equatable {
@@ -18,17 +19,8 @@ struct Failure: LocalizedError {
 @MainActor
 final class Engine: ObservableObject {
   // The game.
-  private var gameInput: GameInput?
-  @Published private(set) var needsPatch = false
-  @Published private(set) var patch: URL?
+  @Published var gameFolder: URL?
   @Published var game: Check = .none
-  private var selection = UUID()
-  @Published var restoreRadio = false
-  @Published var radioOptions = RadioOptions()
-  @Published private(set) var radioInput: RadioInput?
-  @Published private(set) var radioCheck: Check = .none
-  @Published private(set) var radioInstalled = false
-  @Published var fusionFixArchive: URL?
   // The Command Line Tools (clang, the macOS SDK, objdump, python3).
   @Published var tools: Check = .none
   @Published var toolsOutdated = false  // installed but too old: the installer cannot help
@@ -50,19 +42,16 @@ final class Engine: ObservableObject {
   private var buildTask: Task<Void, Never>?
 
   var canBuild: Bool {
-    if building || (needsPatch && (patch == nil || GameInput.extractor == nil))
-      || (restoreRadio && radioInput == nil) {
-      return false
-    }
+    if building { return false }
     if case .ok = game, case .ok = tools { return true }
     return false
   }
 
-  init(loadSavedGame: Bool = true) {
-    if loadSavedGame, let saved = UserDefaults.standard.string(forKey: "GameFolder") {
+  init() {
+    if let saved = UserDefaults.standard.string(forKey: "GameFolder") {
       Task { await self.setGame(URL(fileURLWithPath: saved)) }
     }
-    if loadSavedGame { Task { await checkTools() } }
+    Task { await checkTools() }
     // Quitting stops the compilers too.
     NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
                                            queue: .main) { [weak self] _ in
@@ -73,23 +62,12 @@ final class Engine: ObservableObject {
   private var echo = false
 
   /// The build without the window: checks, builds, prints the log.
-  static func headless(game: URL, patch: URL?, radio: URL?, options: RadioOptions,
-                       fusionFix: URL? = nil) async -> Int32 {
-    let e = Engine(loadSavedGame: false)
+  static func headless(game: URL) async -> Int32 {
+    let e = Engine()
     e.echo = true
-    e.fusionFixArchive = fusionFix
     await e.setGame(game)
-    if let patch { e.setPatch(patch) }
-    if let radio {
-      e.restoreRadio = true
-      e.radioOptions = options
-      e.setRadio(radio)
-    }
     await e.checkTools()
     guard e.canBuild else {
-      if e.needsPatch && e.patch == nil { print("Supply --patch PATCH_8_INSTALLER.") }
-      if e.needsPatch && GameInput.extractor == nil { print(GameInput.missingExtractorMessage) }
-      if case .bad(let message) = e.radioCheck { print(message) }
       print("not ready: game \(e.game), tools \(e.tools)")
       return 2
     }
@@ -114,43 +92,39 @@ final class Engine: ObservableObject {
 
   /// A dropped or chosen folder, or GTAIV.exe itself.
   func setGame(_ url: URL) async {
-    guard !building else { return }
-    let current = UUID()
-    selection = current
-    gameInput = nil
-    needsPatch = false
-    failure = nil
-    game = .busy("Checking GTA IV…")
-    let result = await Task.detached { Result { try GameInput.inspect(url) } }.value
-    guard selection == current else { return }
-    switch result {
-    case .success(let input):
-      gameInput = input
-      needsPatch = input.needsPatch
-      let version = input.needsPatch ? "Complete Edition" : "GTAIV.exe 1.0.8.0"
-      game = .ok("\(version) at \(input.folder.path)")
-      if !echo { UserDefaults.standard.set(input.folder.path, forKey: "GameFolder") }
-    case .failure(let error):
-      game = .bad(error.localizedDescription)
+    var folder = url
+    var isDir: ObjCBool = false
+    if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
+      folder = url.deletingLastPathComponent()
+    }
+    let exe = folder.appendingPathComponent("GTAIV.exe")
+    guard FileManager.default.fileExists(atPath: exe.path) else {
+      game = .bad("No GTAIV.exe in this folder. Drop the folder Grand Theft Auto IV is installed in.")
+      return
+    }
+    for sub in ["pc", "common"] where !FileManager.default.fileExists(atPath: folder.appendingPathComponent(sub).path) {
+      game = .bad("The game's \(sub) folder is missing next to GTAIV.exe: drop the whole installed game.")
+      return
+    }
+    gameFolder = folder
+    game = .busy("Checking GTAIV.exe…")
+    let hash = await Task.detached { Engine.sha256(exe) }.value
+    guard gameFolder == folder else { return }  // another one was dropped meanwhile
+    if hash == Kit.exeSHA256 {
+      game = .ok("GTAIV.exe 1.0.8.0: \(folder.path)")
+      UserDefaults.standard.set(folder.path, forKey: "GameFolder")
+    } else {
+      game = .bad("This GTAIV.exe is not the one Liberty Pro Max supports: version 1.0.8.0 as Rockstar "
+                  + "signed it. A changed exe or the Complete Edition (1.2.0.x) is not accepted.")
     }
   }
 
-  func setPatch(_ url: URL) {
-    guard !building else { return }
-    patch = url
-    failure = nil
-  }
-
-  func setRadio(_ url: URL) {
-    guard !building else { return }
-    failure = nil
-    do {
-      radioInput = try RadioInput(url)
-      radioCheck = .none
-    } catch {
-      radioInput = nil
-      radioCheck = .bad(error.localizedDescription)
-    }
+  nonisolated static func sha256(_ url: URL) -> String {
+    guard let h = try? FileHandle(forReadingFrom: url) else { return "" }
+    defer { try? h.close() }
+    var hasher = SHA256()
+    while let chunk = try? h.read(upToCount: 1 << 22), !chunk.isEmpty { hasher.update(data: chunk) }
+    return hasher.finalize().map { String(format: "%02x", $0) }.joined()
   }
 
   // MARK: The developer tools
@@ -202,18 +176,14 @@ final class Engine: ObservableObject {
   // MARK: The build
 
   func build() {
-    guard canBuild, let input = gameInput else { return }
-    let installer = patch
-    let fusionFix = fusionFixArchive
-    let request = restoreRadio ? radioInput.map { RadioRequest(input: $0, options: radioOptions) } : nil
+    guard canBuild, let folder = gameFolder else { return }
     building = true
     failure = nil
     built = nil
-    radioInstalled = false
     log.removeAll()
     buildTask = Task {
       do {
-        let app = try await runBuild(input: input, patch: installer, radio: request, fusionFix: fusionFix)
+        let app = try await runBuild(game: folder)
         built = app
         step = "Done"
         progress = 1
@@ -229,56 +199,28 @@ final class Engine: ObservableObject {
 
   func again() { built = nil }
 
-  private func runBuild(input: GameInput, patch: URL?, radio: RadioRequest?, fusionFix: URL?) async throws -> URL {
+  private func runBuild(game: URL) async throws -> URL {
     let work = Engine.work
     let gen = work.appendingPathComponent("generated")
     try FileManager.default.createDirectory(at: gen.appendingPathComponent("native"), withIntermediateDirectories: true)
     try FileManager.default.createDirectory(at: work.appendingPathComponent("obj"), withIntermediateDirectories: true)
 
     // Room: the translated code, its objects and the app take about 3 GB.
-    let gbNeeded: Int64 = radio == nil ? 4 : 7
     if let free = try? work.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-      .volumeAvailableCapacityForImportantUsage, free < gbNeeded * 1_000_000_000 {
-      throw Failure("The build needs about \(gbNeeded) GB. \(free / 1_000_000_000) GB is free.")
+      .volumeAvailableCapacityForImportantUsage, free < 4_000_000_000 {
+      throw Failure("About 4 GB of free disk space is needed to build; \(free / 1_000_000_000) GB is free.")
     }
     guard let sdk = await Run.line("/usr/bin/xcrun", ["--show-sdk-path"]),
           let objdump = await Run.line("/usr/bin/xcrun", ["--find", "objdump"]) else {
       throw Failure("Apple's Command Line Tools are not ready.")
     }
 
-    let fm = FileManager.default
-    let staging = work.appendingPathComponent(UUID().uuidString, isDirectory: true)
-    if input.needsPatch || fusionFix != nil {
-      try fm.createDirectory(at: staging, withIntermediateDirectories: false,
-                             attributes: [.posixPermissions: 0o700])
-    }
-    defer { try? fm.removeItem(at: staging) }
-    let fusionData: URL?
-    if let fusionFix {
-      step = "Checking FusionFix archive"
-      progress = -1
-      fusionData = try await FusionFixArchive.extract(fusionFix, in: staging)
-      say("== verified local FusionFix \(FusionFixArchive.version) archive")
-    } else {
-      fusionData = nil
-    }
-    if input.needsPatch {
-      step = "Extracting GTAIV.exe from Patch 8"
-      progress = -1
-    }
-    let executable = try await input.executable(patch: patch, staging: staging)
-    try Task.checkCancellation()
-    let game = input.folder
-    let restored = try await prepareRadio(radio)
-    defer { restored?.discard() }
-    try Task.checkCancellation()
-
     // 1. The game's code, translated from its x86 to C++.
     step = "Translating the game's code"
     progress = -1
     say("== translating GTAIV.exe")
     let lift = await Run.run(Kit.path("bin/recomp_lift"),
-                             ["--exe", executable.path, "--symbols", Kit.path("symbols/gtaiv"),
+                             ["--exe", "GTAIV.exe", "--symbols", Kit.path("symbols/gtaiv"),
                               "--manifest", Kit.path("manifest/gtaiv.manifest"), "--out", gen.path],
                              cwd: game.path)
     lift.output.split(separator: "\n").suffix(20).forEach { say(String($0)) }
@@ -289,7 +231,7 @@ final class Engine: ObservableObject {
     let natives = try String(contentsOfFile: Kit.path("manifest/native.list"), encoding: .utf8)
       .split(separator: "\n").map { $0.split(separator: " ").map(String.init) }.filter { $0.count >= 3 }
     say("== \(natives.count) hot functions")
-    let exe = executable.path
+    let exe = game.appendingPathComponent("GTAIV.exe").path
     try await parallel(natives, label: "Translating the hottest functions") { n in
       let end = String(format: "%08X", (UInt32(n[1], radix: 16) ?? 0) + 1)
       let r = await Run.run("/usr/bin/python3", [Kit.path("tools/x86n.py"), n[0], end, n[2]],
@@ -328,17 +270,8 @@ final class Engine: ObservableObject {
       let exe = staged.appendingPathComponent("Contents/MacOS/gtaiv")
       try? fm.removeItem(at: exe)
       try fm.copyItem(at: work.appendingPathComponent("gtaiv"), to: exe)
-      if let fusionData {
-        let resources = staged.appendingPathComponent("Contents/Resources", isDirectory: true)
-        try fm.createDirectory(at: resources, withIntermediateDirectories: true)
-        try fm.moveItem(at: fusionData, to: resources.appendingPathComponent("fusionfix", isDirectory: true))
-      }
     }.value
-    // AppleDouble "._" files (a Builder zip opened with an unzipper other than
-    // Archive Utility, or an older release) are unsealed contents to codesign,
-    // and extended attributes go too, quarantine with them.
-    _ = await Run.run("/usr/bin/find", [staged.path, "-name", "._*", "-delete"])
-    _ = await Run.run("/usr/bin/xattr", ["-cr", staged.path])
+    _ = await Run.run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", staged.path])
     let fw = staged.appendingPathComponent("Contents/Frameworks")
     for d in (try? FileManager.default.contentsOfDirectory(atPath: fw.path)) ?? [] where d.hasSuffix(".dylib") {
       _ = await Run.run("/usr/bin/codesign", ["--force", "--sign", "-", fw.appendingPathComponent(d).path])
@@ -365,28 +298,8 @@ final class Engine: ObservableObject {
 
     // The game folder, so the launcher does not ask for it.
     CFPreferencesSetAppValue("GameFolder" as CFString, game.path as CFString, Kit.gameDomain)
-    if let restored, let radio {
-      do {
-        let destination = try restored.install()
-        let own = radio.options.split ? kCFBooleanTrue : kCFBooleanFalse
-        CFPreferencesSetAppValue("EpisodeRadioOwn" as CFString, own, Kit.gameDomain)
-        radioInstalled = true
-        say("== radio restored: \(destination.path)")
-      } catch {
-        failure = "The game was installed. Radio Restoration failed. " + error.localizedDescription
-      }
-    }
     CFPreferencesAppSynchronize(Kit.gameDomain)
     return dest
-  }
-
-  private func prepareRadio(_ radio: RadioRequest?) async throws -> PreparedRadio? {
-    guard let radio else { return nil }
-    step = "Preparing Radio Restoration"
-    progress = -1
-    say("== verifying Radio Restoration files")
-    return try await PreparedRadio.prepare(
-      radio, in: PreparedRadio.modsFolder, catalog: Kit.root.appendingPathComponent("radio/Catalog.json"))
   }
 
   /// Runs `body` over `items`, as many at once as the Mac has cores; a
