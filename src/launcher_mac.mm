@@ -416,7 +416,13 @@ static NSString* AchievementGameTitle(gtaiv::achievements::Game game) {
 @property(strong) NSPopUpButton* frameLimit;
 @property(strong) NSPopUpButton* language;
 @property(strong) NSPopUpButton* antialiasing;
-@property(strong) NSPopUpButton* metalfxScale;
+// The scene's share of the screen, the upscaler's or the denoiser's: a
+// stepped slider (0 native, 1 quality, 2 balanced, 3 performance) and the
+// step's name beside it.
+@property(strong) NSSlider* metalfxScale;
+@property(strong) NSTextField* metalfxScaleValue;
+@property(strong) NSButton* denoiser;
+@property BOOL denoiseSupported;
 @property(strong) NSPopUpButton* sharpening;
 @property(strong) NSPopUpButton* consoleGamma;
 @property(strong) NSPopUpButton* colourFilter;
@@ -432,11 +438,10 @@ static NSString* AchievementGameTitle(gtaiv::achievements::Game game) {
 @property(strong) NSPopUpButton* shadows;
 @property(strong) NSPopUpButton* reflections;
 @property(strong) NSPopUpButton* rayTracing;
-// The anti-aliasing row's note while ray tracing on a GPU with MetalFX's
-// denoiser: the denoiser replaces it (rayTracingChanged:).
+// The denoiser's row and note: the GPU's denoiser of the lit scene, with
+// the upscale, in place of the anti-aliasing (rayTracingChanged:).
 @property(strong) NSTextField* denoiseNote;
 @property(strong) NSGridView* generalGrid;
-@property BOOL denoiser;
 @property(strong) NSPopUpButton* fov;
 @property(strong) NSPopUpButton* bloom;
 @property(strong) NSButton* fastLoading;
@@ -513,8 +518,21 @@ constexpr CGFloat kWindowWidth = 760, kNoteWidth = 520;
                          selected:std::clamp<NSInteger>([d integerForKey:kAntiAliasingKey], 0, 4)];
   self.antialiasing.target = self;
   self.antialiasing.action = @selector(antialiasingChanged:);
-  self.metalfxScale = [self popup:@[ @"Native (100%)", @"Quality (67%)", @"Balanced (58%)", @"Performance (50%)" ]
-                         selected:std::clamp<NSInteger>([d integerForKey:kMetalFXScaleKey], 0, 3)];
+  // The scene's share of the screen: a stepped slider, native to half.
+  self.metalfxScale = [NSSlider sliderWithValue:std::clamp<NSInteger>([d integerForKey:kMetalFXScaleKey], 0, 3)
+                                       minValue:0
+                                       maxValue:3
+                                         target:self
+                                         action:@selector(scaleChanged:)];
+  self.metalfxScale.numberOfTickMarks = 4;
+  self.metalfxScale.allowsTickMarkValuesOnly = YES;
+  self.metalfxScale.tickMarkPosition = NSTickMarkPositionBelow;
+  self.metalfxScale.continuous = YES;
+  [self.metalfxScale.widthAnchor constraintEqualToConstant:200].active = YES;
+  self.metalfxScaleValue = [NSTextField labelWithString:@""];
+  [self scaleChanged:nil];
+  NSStackView* scaleRow = [NSStackView stackViewWithViews:@[ self.metalfxScale, self.metalfxScaleValue ]];
+  scaleRow.spacing = 8;
   self.sharpening = [self popup:@[ @"Off", @"Low", @"Medium", @"High" ]
                        selected:std::clamp<NSInteger>([d integerForKey:kTaaSharpeningKey], 0, 3)];
   [self antialiasingChanged:nil];
@@ -556,6 +574,10 @@ constexpr CGFloat kWindowWidth = 760, kNoteWidth = 520;
   // The folder the game reads its saves from (SGTA400 to SGTA414).
   NSButton* savesFolder = [NSButton buttonWithTitle:@"Open Saves Folder" target:self action:@selector(openSaves:)];
 
+  self.denoiser = [NSButton checkboxWithTitle:@"Denoise with the GPU's MetalFX denoiser"
+                                       target:self
+                                       action:@selector(rayTracingChanged:)];
+  self.denoiser.state = [d boolForKey:kDenoiserKey] ? NSControlStateValueOn : NSControlStateValueOff;
   self.denoiseNote = [NSTextField labelWithString:@"Ray tracing uses the GPU's denoiser in its place."];
   self.denoiseNote.textColor = NSColor.secondaryLabelColor;
   self.denoiseNote.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
@@ -566,8 +588,9 @@ constexpr CGFloat kWindowWidth = 760, kNoteWidth = 520;
     @[ [self label:@"Vertical sync:"], self.vsync ],
     @[ [self label:@"Frame limit:"], self.frameLimit ],
     @[ [self label:@"Anti-aliasing:"], self.antialiasing ],
+    @[ [self label:@"Denoiser:"], self.denoiser ],
     @[ NSGridCell.emptyContentView, self.denoiseNote ],
-    @[ [self label:@"MetalFX resolution:"], self.metalfxScale ],
+    @[ [self label:@"Render resolution:"], scaleRow ],
     @[ NSGridCell.emptyContentView, aaNote ],
     @[ [self label:@"Sharpening:"], self.sharpening ],
     @[ [self label:@"Console gamma:"], self.consoleGamma ],
@@ -694,10 +717,11 @@ constexpr CGFloat kWindowWidth = 760, kNoteWidth = 520;
   [adv cellForView:self.rayTracing].row.hidden = !rays;
   [adv cellForView:rayNote].row.hidden = !rays;
   self.generalGrid = grid;
-  // The lit scene's denoiser is off unless asked for (GTAIV_RT_DENOISE=1):
-  // without it ray tracing keeps the anti-aliasing and resolution chosen.
-  const char* dn = std::getenv("GTAIV_RT_DENOISE");
-  self.denoiser = rays && dn && *dn == '1' && recomp::gfx::RtDenoiseSupported(MTLCreateSystemDefaultDevice());
+  // The lit scene's denoiser: off unless the player asks for it, and only
+  // where the GPU has it and ray tracing is on (rayTracingChanged: greys
+  // it out otherwise).
+  self.denoiseSupported = rays && recomp::gfx::RtDenoiseSupported(MTLCreateSystemDefaultDevice());
+  [grid cellForView:self.denoiser].row.hidden = !rays;
   self.rayTracing.target = self;
   self.rayTracing.action = @selector(rayTracingChanged:);
   [self rayTracingChanged:nil];
@@ -807,12 +831,24 @@ constexpr CGFloat kWindowWidth = 760, kNoteWidth = 520;
 }
 
 // Ray tracing on a GPU with MetalFX's denoiser: the denoiser takes the
-// anti-aliasing's place (the renderer replaces it), so its choices are off
-// and the note says why.
+// anti-aliasing's place (the renderer replaces it), so that choice is off
+// and the note says why; the resolution slider and the sharpening stay.
 - (void)rayTracingChanged:(id)sender {
-  const BOOL replaced = self.denoiser && self.rayTracing.indexOfSelectedItem > 0;
-  for (NSPopUpButton* p in @[ self.antialiasing, self.metalfxScale, self.sharpening ]) p.enabled = !replaced;
+  const BOOL rt = self.rayTracing.indexOfSelectedItem > 0;
+  self.denoiser.enabled = rt && self.denoiseSupported;
+  const BOOL replaced = rt && self.denoiseSupported && self.denoiser.state == NSControlStateValueOn;
+  self.antialiasing.enabled = !replaced;
+  self.sharpening.enabled = replaced || SharpeningApplies(self.antialiasing.indexOfSelectedItem);
   [self.generalGrid cellForView:self.denoiseNote].row.hidden = !replaced;
+}
+
+// The render resolution slider's step (the tick marks keep it whole).
+- (void)scaleChanged:(id)sender {
+  static NSArray<NSString*>* const names =
+      @[ @"Native (100%)", @"Quality (67%)", @"Balanced (58%)", @"Performance (50%)" ];
+  const NSInteger i = std::clamp<NSInteger>(NSInteger(self.metalfxScale.doubleValue + 0.5), 0, 3);
+  self.metalfxScale.doubleValue = i;
+  self.metalfxScaleValue.stringValue = names[i];
 }
 // The line under the buttons: `text`, or none (nil). The window grows or
 // shrinks by its height, its top staying where it is.
@@ -862,7 +898,7 @@ constexpr CGFloat kWindowWidth = 760, kNoteWidth = 520;
   Store(d, kFrameLimitKey, @(self.frameLimit.indexOfSelectedItem));
   [d setObject:LauncherLanguageCode(self.language.indexOfSelectedItem) forKey:kGameLanguageKey];
   Store(d, kAntiAliasingKey, @(self.antialiasing.indexOfSelectedItem));
-  Store(d, kMetalFXScaleKey, @(self.metalfxScale.indexOfSelectedItem));
+  Store(d, kMetalFXScaleKey, @(NSInteger(self.metalfxScale.doubleValue + 0.5)));
   Store(d, kTaaSharpeningKey, @(self.sharpening.indexOfSelectedItem));
   Store(d, kConsoleGammaKey, @(self.consoleGamma.indexOfSelectedItem));
   Store(d, kColourFilterKey, @(self.colourFilter.indexOfSelectedItem));
@@ -873,6 +909,7 @@ constexpr CGFloat kWindowWidth = 760, kNoteWidth = 520;
   Store(d, kShadowsKey, @(self.shadows.indexOfSelectedItem));
   Store(d, kReflectionsKey, @(self.reflections.indexOfSelectedItem));
   Store(d, kRayTracingKey, @(self.rayTracing.indexOfSelectedItem));
+  Store(d, kDenoiserKey, @(self.denoiser.state == NSControlStateValueOn));
   Store(d, kFovKey, @(self.fov.indexOfSelectedItem));
   Store(d, kFastLoadingKey, @(self.fastLoading.state == NSControlStateValueOn));
   Store(d, kStunPunchKey, @(self.stunPunch.state == NSControlStateValueOn));

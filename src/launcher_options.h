@@ -26,6 +26,10 @@ const int kMacFrameLimits[] = {0, 30, 60, 120};
 NSString* const kMetalFXKey = @"MetalFX";      // earlier versions: on/off
 NSString* const kAntiAliasingKey = @"AntiAliasing";  // 0 off, 1 SMAA, 2 MetalFX, 3 TAA, 4 SMAA + MetalFX spatial
 NSString* const kMetalFXScaleKey = @"MetalFXScale";  // 0 native, 1 quality, 2 balanced, 3 performance
+// MetalFX's denoiser on the lit scene, with the upscale (GTAIV_RT_DENOISE):
+// off unless the player asks for it, and only where ray tracing is on and
+// the GPU has it.
+NSString* const kDenoiserKey = @"Denoiser";
 // The sharpening after TAA and MetalFX: 0 off, 1 low, 2 medium, 3 high.
 // (The key keeps its name from when it was TAA's only.)
 NSString* const kTaaSharpeningKey = @"TaaSharpening";
@@ -413,7 +417,11 @@ NSString* ModsFolder() {
 // The defaults of every option (the player's choices override them).
 void RegisterDefaults(NSUserDefaults* d) {
   NSMutableDictionary* defaults =
+<<<<<<< Updated upstream
       [NSMutableDictionary dictionaryWithDictionary:@{kHudKey : @YES, kTouchKey : @YES, kSkipIntroKey : @YES, kFastLoadingKey : @YES, kModsKey : @YES, kStunPunchKey : @YES, kExecutionsKey : @YES, kContinueKey : @YES, kSystemLanguageKey : @YES, kMetalFXScaleKey : @1, kTaaSharpeningKey : @2, kAntiAliasingKey : @3, kAchievementStyleKey : @"classic", kAchievementPositionKey : @"default"}];
+=======
+      [NSMutableDictionary dictionaryWithDictionary:@{kHudKey : @YES, kTouchKey : @YES, kSkipIntroKey : @YES, kFastLoadingKey : @YES, kModsKey : @YES, kStunPunchKey : @YES, kExecutionsKey : @YES, kContinueKey : @YES, kSystemLanguageKey : @YES, kMetalFXScaleKey : @1, kTaaSharpeningKey : @2, kAntiAliasingKey : @3, kDenoiserKey : @NO}];
+>>>>>>> Stashed changes
   for (const Fix& f : kFixes) defaults[f.key] = @(f.on);
   for (const ShaderChoice& sc : kShaderChoices) defaults[sc.key] = @(sc.def);
   [d registerDefaults:defaults];
@@ -461,18 +469,33 @@ void ApplyOptions(NSUserDefaults* d) {
   // The Metal renderer (its anti-aliasing, upscalers and fixes): without
   // GTAIV_GFX the runtime takes its generic SDL GPU path, much slower.
   setenv("GTAIV_GFX", "metal", 0);
+  // The scene drawn at this share of the screen (the slider's steps).
+  static const char* const kScales[] = {"1.0", "0.67", "0.58", "0.5"};
+  const char* const scale = kScales[std::clamp<NSInteger>([d integerForKey:kMetalFXScaleKey], 0, 3)];
   switch ([d integerForKey:kAntiAliasingKey]) {
     case 1: setenv("RECOMP_UPSCALER", "smaa", 1); break;
     case 2:
-    case 4: {
+    case 4:
       // MetalFX upscales: the scene drawn at this share of the screen.
-      static const char* const kScales[] = {"1.0", "0.67", "0.58", "0.5"};
       setenv("RECOMP_UPSCALER", [d integerForKey:kAntiAliasingKey] == 4 ? "metalfx-spatial" : "metalfx", 1);
-      setenv("RECOMP_RENDER_SCALE", kScales[std::clamp<NSInteger>([d integerForKey:kMetalFXScaleKey], 0, 3)], 1);
+      setenv("RECOMP_RENDER_SCALE", scale, 1);
       break;
-    }
     case 3: setenv("RECOMP_UPSCALER", "taa", 1); break;
     default: unsetenv("RECOMP_UPSCALER"); break;
+  }
+  // MetalFX's denoiser (GTAIV_RT_DENOISE): with ray tracing on, the lit
+  // scene denoised and upscaled by the GPU, before the post-processing.
+  // The resolution chosen applies whether or not an upscaler was picked
+  // (the denoiser upscales itself; the upscaler named is only its
+  // fallback), and a temporal upscaler is named so the back buffer takes
+  // the sharpening after it.
+  const bool denoise = RayTracingIndex(d) > 0 && [d boolForKey:kDenoiserKey];
+  if (denoise) {
+    setenv("GTAIV_RT_DENOISE", "1", 1);
+    setenv("RECOMP_RENDER_SCALE", scale, 1);
+    setenv("RECOMP_UPSCALER", "metalfx", 1);
+  } else {
+    setenv("GTAIV_RT_DENOISE", "0", 1);
   }
   setenv("RECOMP_SHARPNESS", SharpnessFor([d integerForKey:kTaaSharpeningKey]), 1);
   if (const char* curve = OutputCurveFor([d integerForKey:kConsoleGammaKey]))
