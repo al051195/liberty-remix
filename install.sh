@@ -6,20 +6,10 @@
 # `git pull`, need no argument.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+cd "$here"
 
 say() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 die() { printf '\n\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
-
-# Use the self-contained Builder kit for an offline terminal installation.
-if [ "${1:-}" = --offline ]; then
-  [ "$#" -ge 3 ] || die 'usage: ./install.sh --offline BUILDER.app GAME_FOLDER [--patch FILE] [--radio FILE] [--fusionfix ZIP]'
-  builder="$2/Contents/MacOS/Builder"
-  [ -x "$builder" ] || die "no Builder executable at $builder"
-  shift 2
-  exec "$builder" --build "$@"
-fi
-
-cd "$here"
 
 [ "$(uname -s)" = Darwin ] || die "Liberty Pro Max builds on macOS."
 [ "$(uname -m)" = arm64 ] || die "Liberty Pro Max needs a Mac with Apple silicon."
