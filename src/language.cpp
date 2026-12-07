@@ -49,10 +49,23 @@
 // western text gets the western scale. The lookup itself keeps answering
 // Russian: 00494384 compares it with the game's language to load a menu
 // choice's text at start.
+//
+// Simplified Chinese: the game in Chinese when the user's language is (zh,
+// or GTAIV_LANG_ID=0x0804) and the game folder has the converted files:
+// common/text/schinese.gxt (and each episode's, with the episodes on) and
+// pc/textures/fonts_sc.wtd. Their text is the Japanese text's form (glyph
+// cells, not Unicode) and their atlas the Japanese font's, grown to 4096
+// (cjk_font.cpp), so the game runs its own Japanese path: the text object's
+// Japanese flag and region letter 'j', the lookup's 6, SCHINESE.GXT for its
+// text file, and its reads of fonts_j.wtd and title_offline_ja.wtd (a
+// Japanese title screen) pointed at fonts_sc.wtd and title_offline_en.wtd
+// (ChineseRedirect). The stock Japanese files are not touched. Without the
+// files the game stays in English.
 
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -128,6 +141,25 @@ bool Russian() {
     if (russian) WarnF("gtaiv: the game in Russian\n");
     else WarnF("gtaiv: Russian: no %s in the game folder, the game stays in English\n", missing);
     return russian;
+  }();
+  return on;
+}
+
+bool Chinese() {
+  static const bool on = [] {
+    if ((UserLangId() & 0x3FF) != 0x04) return false;
+    const char* missing = nullptr;
+    if (!HasFile("common\\text\\schinese.gxt")) missing = "common/text/schinese.gxt";
+    else if (!HasFile("pc\\textures\\fonts_sc.wtd")) missing = "pc/textures/fonts_sc.wtd";
+    else if (OptionOn("GTAIV_EPISODES", false)) {
+      if (EpisodeInstalled(episode_files::kTLAD) && !HasFile("TLAD\\common\\text\\schinese.gxt"))
+        missing = "TLAD/common/text/schinese.gxt";
+      else if (EpisodeInstalled(episode_files::kTBoGT) && !HasFile("TBoGT\\common\\text\\schinese.gxt"))
+        missing = "TBoGT/common/text/schinese.gxt";
+    }
+    if (missing) WarnF("gtaiv: Chinese: no %s in the game folder, the game stays in English\n", missing);
+    else WarnF("gtaiv: the game in Chinese\n");
+    return !missing;
   }();
   return on;
 }
@@ -214,6 +246,25 @@ uint32_t RussianMissingText(uint32_t hash) {
 }
 
 bool RussianText() { return Russian(); }
+bool ChineseText() { return Chinese(); }
+
+// GameConfig::read_redirect, with Chinese on: the Japanese font and title
+// screen read from fonts_sc.wtd and title_offline_en.wtd. Only those two
+// names reach Chinese(), so its own file checks (HostPath, which comes back
+// here) never ask it while it is being decided.
+std::string ChineseRedirect(const std::string& guest_path) {
+  const std::string& dir = Game().guest_dir;
+  if (guest_path.size() <= dir.size() + 1 || guest_path[dir.size()] != '\\') return {};
+  std::string rel = guest_path.substr(dir.size() + 1), head = guest_path.substr(0, dir.size()), d = dir;
+  for (std::string* s : {&rel, &head, &d})
+    for (char& ch : *s) ch = ch == '/' ? '\\' : char(std::tolower(static_cast<unsigned char>(ch)));
+  if (head != d) return {};
+  const char* to = rel == "pc\\textures\\fonts_j.wtd"           ? "pc\\textures\\fonts_sc.wtd"
+                   : rel == "pc\\textures\\title_offline_ja.wtd" ? "pc\\textures\\title_offline_en.wtd"
+                                                                 : nullptr;
+  if (!to || !Chinese()) return {};
+  return dir + "\\" + to;
+}
 
 // The language lookup (cdecl, no arguments).
 void f_007BEF90(Ctx& c) {
@@ -228,6 +279,19 @@ void f_008A3880(Ctx& c) {
   const uint32_t self = c.ecx;
   const bool ask = Rd8(c.esp + 4) != 0;
   f_008A3880_lifted(c);
+  if (Chinese()) {
+    const uint32_t lang = ask ? LookupAnswer() : Rd32(kLanguage);
+    if (lang != language::kJapanese) return;
+    static const uint32_t name = [] {
+      static const char kName[] = "SCHINESE.GXT";
+      return GuestCopy(kName, sizeof kName);
+    }();
+    if (!name) return;
+    Wr8(self + kTextRegion, 'j');
+    Wr8(self + kTextJapanese, 1);
+    c.eax = name;
+    return;
+  }
   if (!Russian()) return;
   const uint32_t lang = ask ? RussianAnswer() : Rd32(kLanguage);
   if (lang != language::kRussian || Rd8(self + kTextJapanese)) return;
@@ -240,17 +304,29 @@ void f_008A3880(Ctx& c) {
   c.eax = name;
 }
 
-// The text object's constructor: mov byte [esi+260], 'e'.
-void hook_008A3E02(Ctx& c) { Wr8(c.esi + kTextRegion, Russian() ? 'r' : 'e'); }
+// The text object's constructor: mov byte [esi+260], 'e'. With Chinese on,
+// the Japanese text object: region letter 'j' and its own Japanese flag,
+// which makes the lookup answer 6.
+void hook_008A3E02(Ctx& c) {
+  if (Chinese()) {
+    Wr8(c.esi + kTextRegion, 'j');
+    Wr8(c.esi + kTextJapanese, 1);
+    Wr8(kJapaneseFlag, 1);
+    return;
+  }
+  Wr8(c.esi + kTextRegion, Russian() ? 'r' : 'e');
+}
 
 // SETTINGS.CFG read (007C70D0), after either of its copies into the
 // settings block, which holds the lookup's answer when the file was written
 // and the language then: push ebp. The lookup's answer now applies unless
-// the language was chosen in the game's menu (language::StartLanguage).
+// the language was chosen in the game's menu. An explicit launcher choice
+// takes priority over that stored choice (language::StartLanguage).
 void hook_007C72E7(Ctx& c) {
   const uint32_t stored = Rd32(kLanguage), lookup = LookupAnswer();
   const uint32_t lang =
-      language::StartLanguage(Rd32(kLookupLanguage), stored, lookup, Russian(), Rd8(kJapaneseFlag) != 0);
+      language::StartLanguage(Rd32(kLookupLanguage), stored, lookup, Russian(), Rd8(kJapaneseFlag) != 0,
+                              OptionOn("GTAIV_LAUNCHER_LANGUAGE", false));
   Wr32(kLookupLanguage, lookup);
   if (lang != stored) {
     Wr32(kLanguage, lang);
@@ -263,7 +339,8 @@ void hook_007C72E7(Ctx& c) {
 // from the lookup's answer) read back: mov [010FC138], eax. One the game
 // cannot use here is the lookup's (language::StoredLanguage).
 void hook_007C9685(Ctx& c) {
-  Wr32(kLanguage, language::StoredLanguage(c.eax, LookupAnswer(), Russian(), Rd8(kJapaneseFlag) != 0));
+  Wr32(kLanguage, language::StoredLanguage(c.eax, LookupAnswer(), Russian(), Rd8(kJapaneseFlag) != 0,
+                                         OptionOn("GTAIV_LAUNCHER_LANGUAGE", false)));
 }
 
 // The game's language menu, after its arrows or its slider set a language

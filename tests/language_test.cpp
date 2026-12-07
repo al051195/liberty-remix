@@ -40,6 +40,10 @@ void TestLocales() {
   EXPECT(LangIdForLocale("es") == 0x0C0A);
   EXPECT(LangIdForLocale("es-419") == 0x0C0A);
   EXPECT(LangIdForLocale("es_ES.UTF-8") == 0x0C0A);
+  EXPECT(LangIdForLocale("zh") == 0x0804);
+  EXPECT(LangIdForLocale("zh-Hans") == 0x0804);
+  EXPECT(LangIdForLocale("zh-Hans-CN") == 0x0804);
+  EXPECT(LangIdForLocale("zh_CN") == 0x0804);
 }
 
 // The game keeps the primary language (& 0x3FF): the one each id names.
@@ -50,16 +54,15 @@ void TestPrimary() {
   EXPECT((LangIdForLocale("fr") & 0x3FF) == 0x0C);
   EXPECT((LangIdForLocale("it") & 0x3FF) == 0x10);
   EXPECT((LangIdForLocale("ru") & 0x3FF) == 0x19);
+  EXPECT((LangIdForLocale("zh") & 0x3FF) == 0x04);
   // Each with a sublanguage: never a neutral id (the runtime refuses one).
-  for (const char* code : {"en", "fr", "de", "it", "es", "ru"}) EXPECT((LangIdForLocale(code) >> 10) != 0);
+  for (const char* code : {"en", "fr", "de", "it", "es", "ru", "zh"}) EXPECT((LangIdForLocale(code) >> 10) != 0);
 }
 
 // Languages the game has no text for, and anything else: English.
 void TestOthers() {
   EXPECT(LangIdForLocale("ja") == 0x0409);
   EXPECT(LangIdForLocale("ja-JP") == 0x0409);
-  EXPECT(LangIdForLocale("zh-Hans") == 0x0409);
-  EXPECT(LangIdForLocale("zh-Hans-CN") == 0x0409);
   EXPECT(LangIdForLocale("pt-BR") == 0x0409);
   EXPECT(LangIdForLocale("uk-UA") == 0x0409);
   EXPECT(LangIdForLocale("") == 0x0409);
@@ -216,6 +219,15 @@ void TestStored() {
   EXPECT(StartLanguage(5, 6, 5, true, false) == 5);  // Japanese without the flag
   EXPECT(StartLanguage(0, 9, 1, false, false) == 1);
   EXPECT(StartLanguage(0, 5, 5, true, false) == 5);
+  // An explicit launcher choice wins over both saved settings and the
+  // profile. Automatic mode above continues to preserve menu choices.
+  EXPECT(StartLanguage(0, 1, 5, true, false, true) == language::kRussian);
+  EXPECT(StoredLanguage(1, 5, true, false, true) == language::kRussian);
+  EXPECT(StartLanguage(5, 1, 0, false, false, true) == language::kAmerican);
+  EXPECT(StoredLanguage(5, 2, false, false, true) == language::kGerman);
+  // Lookup has already checked the assets: requesting Russian without
+  // its files must still fall back safely to English.
+  EXPECT(StoredLanguage(1, language::GameLanguageFor(0x0419, false), false, false, true) == language::kAmerican);
 }
 
 // English drawn with the Russian font: Latin-1 letters made plain (its

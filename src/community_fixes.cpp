@@ -609,28 +609,32 @@ void hook_00A89930(Ctx& c) {
 // options turn them off.
 // And its colour filter with ray tracing (GTAIV_COLOUR_FILTER=natural, the
 // default while rays are traced; game: as the game has it, the default
-// without them): colour_filter.h, the colour correction only.
+// without them; cool: neutral leaning cool, never the default):
+// colour_filter.h, the colour correction only.
+bool GtaivBloomEnabled();  // bloom_menu.cpp
 void hook_00A3B995(Ctx& c) {
-  static const bool bloom = OptionOn("GTAIV_BLOOM", true);
   static const bool dof = OptionOn("GTAIV_DEPTH_OF_FIELD", true);
   // (Natural only with ray tracing, whose picture it was made for; without
-  // it the game's own, as before. GTAIV_COLOUR_FILTER=natural|game says
-  // which whatever the rays.)
-  static const bool natural = [] {
-    if (const char* e = std::getenv("GTAIV_COLOUR_FILTER"); e && *e) return std::strcmp(e, "natural") == 0;
+  // it the game's own, as before. GTAIV_COLOUR_FILTER=natural|cool|game
+  // says which whatever the rays.)
+  enum Filter { kGame, kNatural, kCool };
+  static const Filter filter = [] {
+    if (const char* e = std::getenv("GTAIV_COLOUR_FILTER"); e && *e)
+      return std::strcmp(e, "natural") == 0 ? kNatural : std::strcmp(e, "cool") == 0 ? kCool : kGame;
     const char* rt = std::getenv("GTAIV_RT");
-    return recomp::gfx::RayTracedShadows() || (rt && *rt && std::strcmp(rt, "off") != 0);
+    return recomp::gfx::RayTracedShadows() || (rt && *rt && std::strcmp(rt, "off") != 0) ? kNatural : kGame;
   }();
   c.eax = uint32_t(CallGuest(c, 0x00CF874F, {}));  // the arguments are already pushed
   auto column = [&](uint32_t k) { return Rd32(c.esp + 8 + 4 * k); };
-  if (natural && c.eax >= gtaiv_colour_filter::kColumns) {
+  if (filter != kGame && c.eax >= gtaiv_colour_filter::kColumns) {
     namespace cf = gtaiv_colour_filter;
     cf::Line l{};
     for (uint32_t k = 0; k < 3; k++) l.cc[k] = int32_t(Rd32(column(cf::kColourCorrect + k)));
-    cf::Natural(&l);
+    if (filter == kCool) cf::Cool(&l);
+    else cf::Natural(&l);
     for (uint32_t k = 0; k < 3; k++) Wr32(column(cf::kColourCorrect + k), uint32_t(l.cc[k]));
   }
-  if (!bloom) WrF32(column(38), 0.0f);
+  if (!GtaivBloomEnabled()) WrF32(column(38), 0.0f);
   if (!dof) {
     WrF32(column(123), 0.0f);
     WrF32(column(124), 0.0f);

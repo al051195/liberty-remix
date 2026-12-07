@@ -39,6 +39,10 @@
 #include "runtime/log.h"
 #include "runtime/runtime.h"
 
+#if defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#endif
+
 namespace recomp::gen {
 
 namespace {
@@ -210,7 +214,7 @@ std::vector<std::pair<std::string, std::string>> g_this_mod_imgs;
 // the path as it is on disk; and its IMG archives for IV, in load order.
 struct UpdateFolder {
   std::unordered_map<std::string, std::string> files;
-  std::vector<std::string> imgs;
+  std::vector<std::pair<std::string, std::string>> imgs;  // relative and guest paths
 };
 
 // GTAIV_UPDATE_EXCLUDE=prefix,prefix: files below the game's folder
@@ -248,46 +252,94 @@ bool LeftOut(const std::string& lower_rel) {
          lower_rel == "update.txt" || lower_rel == "update.img";
 }
 
-const UpdateFolder& Folder() {
-  static UpdateFolder f;
-  static std::once_flag once;
-  std::call_once(once, [] {
-    namespace fs = std::filesystem;
-    const fs::path root = fs::path(g_proc->game_dir) / "update";
-    std::error_code ec;
-    if (!fs::is_directory(root, ec)) return;
-    std::vector<std::pair<std::string, std::string>> loose;  // lower case, as on disk
-    for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::follow_directory_symlink, ec);
-         !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-      if (!it->is_regular_file(ec)) continue;
-      std::string rel = it->path().lexically_relative(root).string();
-      std::replace(rel.begin(), rel.end(), '/', '\\');
-      const std::string lower = Lower(rel);
-      // An archive is added to the game's, except one at the path of an
-      // archive the game has itself (IV's): that is read in its place.
-      if (lower.size() > 4 && lower.compare(lower.size() - 4, 4, ".img") == 0 &&
-          (EpisodePath(lower) || !GameHasFile(lower))) {
-        if (lower != "update.img") f.imgs.push_back(rel);
-        continue;
-      }
-      if (EpisodePath(lower)) continue;
-      loose.emplace_back(lower, rel);
+void ScanFolder(UpdateFolder& f, const std::filesystem::path& root, const std::string& guest) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  if (!fs::is_directory(root, ec)) return;
+  std::vector<std::string> archives;
+  std::vector<std::pair<std::string, std::string>> loose;  // lower case, as on disk
+  for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::follow_directory_symlink, ec);
+       !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+    if (!it->is_regular_file(ec)) continue;
+    std::string rel = it->path().lexically_relative(root).string();
+    std::replace(rel.begin(), rel.end(), '/', '\\');
+    const std::string lower = Lower(rel);
+    // An archive is added to the game's, except one at the path of an
+    // archive the game has itself (IV's): that is read in its place.
+    if (lower.size() > 4 && lower.compare(lower.size() - 4, 4, ".img") == 0 &&
+        (EpisodePath(lower) || !GameHasFile(lower))) {
+      if (lower != "update.img") archives.push_back(rel);
+      continue;
     }
-    // The same file in more than one place: the one at its own path below
-    // the folder first, then the mod's folder that loads last.
-    std::sort(loose.begin(), loose.end(), [](const auto& a, const auto& b) {
-      const bool da = GameKey(a.first) == a.first, db = GameKey(b.first) == b.first;
-      return da != db ? da : ArchiveLess(b.first, a.first);
-    });
-    for (const auto& [lower, rel] : loose) {
-      const std::string key = GameKey(lower);
-      if (!Excluded(key)) NoteShaderFile(key, "update\\" + rel, false);
-      if (!LeftOut(key) && !f.files.count(key)) f.files[key] = rel;
-    }
-    std::sort(f.imgs.begin(), f.imgs.end(), ArchiveLess);
-    WarnF("gtaiv: update folder: %zu files read over the game's, %zu archives\n", f.files.size(), f.imgs.size());
+    if (EpisodePath(lower)) continue;
+    loose.emplace_back(lower, rel);
+  }
+  // The same file in more than one place: the one at its own path below
+  // the folder first, then the mod's folder that loads last.
+  std::sort(loose.begin(), loose.end(), [](const auto& a, const auto& b) {
+    const bool da = GameKey(a.first) == a.first, db = GameKey(b.first) == b.first;
+    return da != db ? da : ArchiveLess(b.first, a.first);
   });
-  return f;
+  for (const auto& [lower, rel] : loose) {
+    const std::string key = GameKey(lower);
+    if (!Excluded(key)) NoteShaderFile(key, guest + rel, false);
+    if (!LeftOut(key) && !f.files.count(key)) f.files[key] = guest + rel;
+  }
+  std::sort(archives.begin(), archives.end(), ArchiveLess);
+  for (const auto& rel : archives) {
+    const auto key = Lower(rel);
+    if (std::none_of(f.imgs.begin(), f.imgs.end(), [&](const auto& img) { return img.first == key; }))
+      f.imgs.emplace_back(key, guest + rel);
+  }
+}
+
+#if defined(__APPLE__)
+// Present the read-only bundle data as a guest directory for this process.
+void ScanBundleUpdate(UpdateFolder& f) {
+  if (!OptionOn("GTAIV_FF_BUNDLE", false)) return;
+  namespace fs = std::filesystem;
+  const auto bundle = CFBundleGetMainBundle();
+  if (!bundle) return;
+  const auto resources = CFBundleCopyResourcesDirectoryURL(bundle);
+  if (!resources) return;
+  UInt8 path[4096];
+  const bool have_path = CFURLGetFileSystemRepresentation(resources, true, path, sizeof path);
+  CFRelease(resources);
+  if (!have_path) return;
+  const auto root = fs::path(reinterpret_cast<const char*>(path)) / "fusionfix/update";
+  std::error_code ec;
+  if (!fs::is_directory(root, ec)) return;
+  const auto drive = fs::path(DataDir()) / "drive_c";
+  fs::create_directories(drive, ec);
+  if (ec) return;
+  // One folder of a fixed name, its link made again at every start: no
+  // leftovers when the game does not exit cleanly, and a moved app's data
+  // is found at its new place.
+  const auto mount = drive / ".liberty-fusionfix";
+  fs::create_directories(mount, ec);
+  fs::remove(mount / "update", ec);
+  fs::create_directory_symlink(root, mount / "update", ec);
+  if (ec) {
+    WarnF("gtaiv: could not mount the bundled FusionFix data: %s\n", ec.message().c_str());
+    return;
+  }
+  ScanFolder(f, root, "C:\\.liberty-fusionfix\\update\\");
+  WarnF("gtaiv: using bundled FusionFix data\n");
+}
+#endif
+
+const UpdateFolder& Folder() {
+  static const UpdateFolder folder = [] {
+    UpdateFolder f;
+    ScanFolder(f, std::filesystem::path(g_proc->game_dir) / "update", Game().guest_dir + "\\update\\");
+#if defined(__APPLE__)
+    ScanBundleUpdate(f);
+#endif
+    if (!f.files.empty() || !f.imgs.empty())
+      WarnF("gtaiv: update folder: %zu files read over the game's, %zu archives\n", f.files.size(), f.imgs.size());
+    return f;
+  }();
+  return folder;
 }
 
 }  // namespace
@@ -354,7 +406,7 @@ std::string UpdateFolderRedirect(const std::string& guest_path) {
     const std::string own = ModShaderFile(rel);
     if (!own.empty()) {
       WarnF("gtaiv: mods: %s read from %s\n", rel.c_str(), own.c_str());
-      return own.rfind("update\\", 0) == 0 ? dir + "\\" + own : own;
+      return own;
     }
   }
   auto it = f.files.find(rel);
@@ -366,10 +418,10 @@ std::string UpdateFolderRedirect(const std::string& guest_path) {
     std::lock_guard<std::mutex> l(mu);
     if (!told[rel]) {
       told[rel] = true;
-      WarnF("gtaiv: update folder: %s read from update\\%s\n", rel.c_str(), it->second.c_str());
+      WarnF("gtaiv: update folder: %s read from %s\n", rel.c_str(), it->second.c_str());
     }
   }
-  return dir + "\\update\\" + it->second;
+  return it->second;
 }
 
 // Whether an archive (lower case) is for the episode being started (0: IV).
@@ -406,10 +458,13 @@ void hook_00AC659A(Ctx& c) {
       c.esp += room;
       WarnF("gtaiv: update folder: archive %s added\n", path.c_str());
     };
-    for (std::string rel : Folder().imgs) {
-      if (!ArchiveForEpisode(Lower(rel), episode)) continue;
-      std::replace(rel.begin(), rel.end(), '\\', '/');
-      add("update:/" + rel);
+    for (const auto& [relative, guest] : Folder().imgs) {
+      if (!ArchiveForEpisode(relative, episode)) continue;
+      // Keep the game's update device for files in the original update folder.
+      const auto prefix = Game().guest_dir + "\\update\\";
+      std::string path = guest.rfind(prefix, 0) == 0 ? "update:/" + guest.substr(prefix.size()) : guest;
+      std::replace(path.begin(), path.end(), '\\', '/');
+      add(path);
     }
     if (episode == 0) {
       for (const std::string& path : g_mod_imgs) add(path);  // after: a mod's files win

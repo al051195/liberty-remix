@@ -141,12 +141,16 @@ bool PlayLogDue() {
 
 void GtaivPadIconsFrame();  // pad_icons.cpp
 void GtaivPadFeedbackFrame(Ctx& c);  // pad_feedback.cpp
+void GtaivAchievementVehicleFrame(Ctx& c);  // vehicles_misc.cpp
+void GtaivBloomSettingsFrame(Ctx& c);  // bloom_menu.cpp
 
 // The main loop's wait for the render thread (thiscall, no arguments).
 void f_008A1860(Ctx& c) {
   MainLoopWaitRender(c);
+  GtaivBloomSettingsFrame(c);
   GtaivPadIconsFrame();
   GtaivPadFeedbackFrame(c);
+  GtaivAchievementVehicleFrame(c);
 #if defined(TARGET_OS_IOS) && TARGET_OS_IOS && !TARGET_OS_TV
   // The touch controls' layout, a few times a second.
   static uint32_t touch_frames = 0;
