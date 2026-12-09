@@ -189,6 +189,43 @@ void TestRayTracing() {
     [d setInteger:c.stored forKey:kRayTracingKey];
     EXPECT(applied() == c.want);
   }
+  // The denoiser (off by default, only with ray tracing) and the resolution
+  // slider: on, the denoiser takes the slider's share and names a temporal
+  // upscaler (the sharpening's after it); off, the anti-aliasing's upscaler
+  // and share stay what they were.
+  auto env = [](const char* k) {
+    const char* e = std::getenv(k);
+    return std::string(e ? e : "(unset)");
+  };
+  unsetenv("RECOMP_RENDER_SCALE");
+  unsetenv("RECOMP_UPSCALER");
+  [d setInteger:2 forKey:kRayTracingKey];
+  [d setInteger:2 forKey:kMetalFXScaleKey];
+  [d setInteger:0 forKey:kAntiAliasingKey];
+  [d setBool:NO forKey:kDenoiserKey];
+  applied();
+  EXPECT(env("GTAIV_RT_DENOISE") == "0");
+  EXPECT(env("RECOMP_RENDER_SCALE") == "(unset)");
+  [d setBool:YES forKey:kDenoiserKey];
+  applied();
+  EXPECT(env("GTAIV_RT_DENOISE") == "1");
+  EXPECT(env("RECOMP_RENDER_SCALE") == "0.58");
+  EXPECT(env("RECOMP_UPSCALER") == "metalfx");
+  // Ray tracing off greys the denoiser and takes it out.
+  [d setInteger:0 forKey:kRayTracingKey];
+  unsetenv("RECOMP_RENDER_SCALE");  // (a fresh process: nothing set it)
+  applied();
+  EXPECT(env("GTAIV_RT_DENOISE") == "0");
+  EXPECT(env("RECOMP_RENDER_SCALE") == "(unset)");
+  // Without the denoiser: MetalFX's own upscaler at the slider's share.
+  [d setInteger:1 forKey:kRayTracingKey];
+  [d setBool:NO forKey:kDenoiserKey];
+  [d setInteger:2 forKey:kAntiAliasingKey];
+  [d setInteger:3 forKey:kMetalFXScaleKey];
+  applied();
+  EXPECT(env("GTAIV_RT_DENOISE") == "0");
+  EXPECT(env("RECOMP_UPSCALER") == "metalfx");
+  EXPECT(env("RECOMP_RENDER_SCALE") == "0.5");
   [d removePersistentDomainForName:@"launcher_options_test.rays"];
 }
 
