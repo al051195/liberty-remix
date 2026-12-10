@@ -408,7 +408,10 @@ moon's shadows and those of every lamp in view (street lamps, headlights,
 sirens, shop lights) in place of the game's shadow maps, with the sun's
 light bounced once off what it lights and fog in the low sun. **Shadows and
 reflections** adds traced reflections on car paint, glass and wet
-streets. It is heavy: about 40 fps in the city at
+streets. **PBR reflections** (on by default, with the reflections) is a
+material layer for them: the surfaces the game marks shiny reflect with a
+sharper lobe, from their gloss and specular intensity. It is heavy: about
+40 fps in the city at
 3440×1440 on an M3 Pro, less in a subway station full of lamps, and it is
 made for TAA (the traced light is sampled sparsely and TAA averages it).
 With it off the game runs as before. It is new: expect rough edges, and

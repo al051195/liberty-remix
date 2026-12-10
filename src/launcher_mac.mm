@@ -180,6 +180,9 @@ void StopPrewarm() {
 @property(strong) NSPopUpButton* shadows;
 @property(strong) NSPopUpButton* reflections;
 @property(strong) NSPopUpButton* rayTracing;
+// The reflections' material layer (PBR reflections): on by default, used
+// with the reflection modes only (rayTracingChanged: greys it out).
+@property(strong) NSButton* pbr;
 // The denoiser's row and note: the GPU's denoiser of the lit scene, with
 // the upscale, in place of the anti-aliasing (rayTracingChanged:).
 @property(strong) NSTextField* denoiseNote;
@@ -364,6 +367,12 @@ constexpr CGFloat kWindowWidth = 760, kNoteWidth = 520;
                               @"Reflections only: the reflections without the traced shadows (the game's own "
                               @"shadows stay). Experimental and heavy: off by default, shown on Macs whose GPU "
                               @"traces rays (M3 and newer); best with TAA."];
+  self.pbr = [NSButton checkboxWithTitle:@"PBR reflections" target:nil action:nil];
+  self.pbr.state = [d boolForKey:kPbrKey] ? NSControlStateValueOn : NSControlStateValueOff;
+  NSTextField* pbrNote = [NSTextField
+      wrappingLabelWithString:@"A material layer for the traced reflections: surfaces the game marks shiny (glass, "
+                              @"car paint, wet streets) reflect with a sharper lobe, from their gloss and specular "
+                              @"intensity. Needs reflections."];
   self.fov = [self popup:@[ @"As in the game", @"+5°", @"+10°", @"+15°", @"+20°" ]
                 selected:std::clamp<NSInteger>([d integerForKey:kFovKey], 0, 4)];
   NSTextField* fovNote = [NSTextField labelWithString:@"A wider view for wide and ultrawide screens."];
@@ -379,8 +388,9 @@ constexpr CGFloat kWindowWidth = 760, kNoteWidth = 520;
   // Under the episodes' option, only for a game folder with an episode's
   // folder the game will not take (showFolder).
   self.episodesNote = [NSTextField wrappingLabelWithString:@""];
-  for (NSTextField* n : @[ aaNote, self.modsNote, meleeNote, self.episodesNote, rayNote ]) n.preferredMaxLayoutWidth = kNoteWidth;
-  for (NSTextField* n : @[ shadowNote, reflNote, rayNote, fovNote, loadNote, meleeNote, self.episodesNote ]) {
+  for (NSTextField* n : @[ aaNote, self.modsNote, meleeNote, self.episodesNote, rayNote, pbrNote ])
+    n.preferredMaxLayoutWidth = kNoteWidth;
+  for (NSTextField* n : @[ shadowNote, reflNote, rayNote, pbrNote, fovNote, loadNote, meleeNote, self.episodesNote ]) {
     n.textColor = NSColor.secondaryLabelColor;
     n.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
   }
@@ -391,6 +401,8 @@ constexpr CGFloat kWindowWidth = 760, kNoteWidth = 520;
     @[ NSGridCell.emptyContentView, reflNote ],
     @[ [self label:@"Ray tracing (experimental):"], self.rayTracing ],
     @[ NSGridCell.emptyContentView, rayNote ],
+    @[ [self label:@"Material layer:"], self.pbr ],
+    @[ NSGridCell.emptyContentView, pbrNote ],
     @[ [self label:@"Field of view:"], self.fov ],
     @[ NSGridCell.emptyContentView, fovNote ],
     @[ [self label:@"Loading:"], self.fastLoading ],
@@ -440,6 +452,8 @@ constexpr CGFloat kWindowWidth = 760, kNoteWidth = 520;
   const bool rays = recomp::gfx::RtSupportedHere();
   [adv cellForView:self.rayTracing].row.hidden = !rays;
   [adv cellForView:rayNote].row.hidden = !rays;
+  [adv cellForView:self.pbr].row.hidden = !rays;
+  [adv cellForView:pbrNote].row.hidden = !rays;
   self.generalGrid = grid;
   // The lit scene's denoiser: off unless the player asks for it, and only
   // where the GPU has it and ray tracing is on (rayTracingChanged: greys
@@ -550,6 +564,7 @@ constexpr CGFloat kWindowWidth = 760, kNoteWidth = 520;
 // and the note says why; the resolution slider and the sharpening stay.
 - (void)rayTracingChanged:(id)sender {
   const BOOL rt = self.rayTracing.indexOfSelectedItem > 0;
+  self.pbr.enabled = self.rayTracing.indexOfSelectedItem >= 2;  // (reflections: 2, 3)
   self.denoiser.enabled = rt && self.denoiseSupported;
   const BOOL replaced = rt && self.denoiseSupported && self.denoiser.state == NSControlStateValueOn;
   self.antialiasing.enabled = !replaced;
@@ -624,6 +639,7 @@ constexpr CGFloat kWindowWidth = 760, kNoteWidth = 520;
   Store(d, kReflectionsKey, @(self.reflections.indexOfSelectedItem));
   Store(d, kRayTracingKey, @(self.rayTracing.indexOfSelectedItem));
   Store(d, kDenoiserKey, @(self.denoiser.state == NSControlStateValueOn));
+  Store(d, kPbrKey, @(self.pbr.state == NSControlStateValueOn));
   Store(d, kFovKey, @(self.fov.indexOfSelectedItem));
   Store(d, kFastLoadingKey, @(self.fastLoading.state == NSControlStateValueOn));
   Store(d, kStunPunchKey, @(self.stunPunch.state == NSControlStateValueOn));

@@ -81,6 +81,7 @@ void TestDefaults() {
   EXPECT([defaults[@"EpisodeRadioOwn"] isEqual:@YES]);
   EXPECT([defaults[kModsKey] isEqual:@YES]);
   EXPECT([defaults[kSystemLanguageKey] isEqual:@YES]);  // the game in the system's language
+  EXPECT([defaults[kPbrKey] isEqual:@YES]);             // the reflections' material layer, on
   for (NSString* k in DefaultsTurnedOff()) {
     EXPECT(Find(k) != nullptr);
     EXPECT(Find(k) && !Find(k)->on);
@@ -206,6 +207,7 @@ void TestRayTracing() {
   applied();
   EXPECT(env("GTAIV_RT_DENOISE") == "0");
   EXPECT(env("RECOMP_RENDER_SCALE") == "(unset)");
+  EXPECT(env("GTAIV_RT_PBR") == "1");  // (the reflections' material layer, on by default)
   [d setBool:YES forKey:kDenoiserKey];
   applied();
   EXPECT(env("GTAIV_RT_DENOISE") == "1");
@@ -217,6 +219,7 @@ void TestRayTracing() {
   applied();
   EXPECT(env("GTAIV_RT_DENOISE") == "0");
   EXPECT(env("RECOMP_RENDER_SCALE") == "(unset)");
+  EXPECT(env("GTAIV_RT_PBR") == "0");
   // Without the denoiser: MetalFX's own upscaler at the slider's share.
   [d setInteger:1 forKey:kRayTracingKey];
   [d setBool:NO forKey:kDenoiserKey];
@@ -226,6 +229,22 @@ void TestRayTracing() {
   EXPECT(env("GTAIV_RT_DENOISE") == "0");
   EXPECT(env("RECOMP_UPSCALER") == "metalfx");
   EXPECT(env("RECOMP_RENDER_SCALE") == "0.5");
+  EXPECT(env("GTAIV_RT_PBR") == "0");  // (shadows only: no traced reflections to layer)
+  // The reflections' material layer: the player's choice, only with a
+  // reflection mode.
+  [d setInteger:2 forKey:kRayTracingKey];
+  [d setBool:NO forKey:kPbrKey];
+  applied();
+  EXPECT(env("GTAIV_RT_PBR") == "0");
+  [d setBool:YES forKey:kPbrKey];
+  applied();
+  EXPECT(env("GTAIV_RT_PBR") == "1");
+  [d setInteger:3 forKey:kRayTracingKey];
+  applied();
+  EXPECT(env("GTAIV_RT_PBR") == "1");
+  [d setInteger:1 forKey:kRayTracingKey];
+  applied();
+  EXPECT(env("GTAIV_RT_PBR") == "0");
   [d removePersistentDomainForName:@"launcher_options_test.rays"];
 }
 

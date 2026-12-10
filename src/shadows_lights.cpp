@@ -473,9 +473,14 @@ bool GtaivRayShadowConsumer(const std::vector<uint32_t>& tokens, recomp::gfx::Ra
 }
 
 // The pixel shaders GtaivShaderTokens gave the traced reflections' read, and
-// where and what from (reflection_tokens.h).
+// where and what from (reflection_tokens.h). GTAIV_RT_PBR (the launcher's
+// PBR reflections, on by default) reads the G-buffer's gloss and specular
+// intensity as a material's for the traced lobe (RayReflection::pbr).
 bool GtaivRayReflectionConsumer(const std::vector<uint32_t>& tokens, recomp::gfx::RayReflection* out) {
-  return gtaiv_reflection::ReflectionConsumer(tokens, out);
+  static const bool pbr = OptionOn("GTAIV_RT_PBR", true);
+  if (!gtaiv_reflection::ReflectionConsumer(tokens, out)) return false;
+  out->pbr = pbr && recomp::gfx::RayTracedReflections() ? 1u : 0u;
+  return true;
 }
 
 // The sky a reflection ray that misses sees (RayReflection's kernel; the
@@ -523,9 +528,14 @@ bool GtaivRayForwardShadowConsumer(const std::vector<uint32_t>& tokens, recomp::
 
 // The sun pass's shaders (the lit scene, their G-buffer) and the post-
 // processing's (where they read it), for MetalFX's denoiser
-// (denoise_tokens.h).
+// (denoise_tokens.h). Its roughness guide takes the reflections' material
+// layer (GTAIV_RT_PBR) where reflections are traced, so it filters the lobe
+// that was traced; with none (shadows only) the game's gloss alone.
 bool GtaivRayDenoiseConsumer(const std::vector<uint32_t>& tokens, recomp::gfx::RayDenoise* out) {
-  return gtaiv_denoise::DenoiseConsumer(tokens, out);
+  static const bool pbr = OptionOn("GTAIV_RT_PBR", true);
+  if (!gtaiv_denoise::DenoiseConsumer(tokens, out)) return false;
+  out->pbr = pbr && recomp::gfx::RayTracedReflections() ? 1u : 0u;
+  return true;
 }
 
 // The deferred lighting's shaders naming the G-buffer, and its light

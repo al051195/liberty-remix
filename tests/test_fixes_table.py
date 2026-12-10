@@ -97,6 +97,7 @@ class FallbackTests(unittest.TestCase):
         'GTAIV_PAD_FEEDBACK_LOG': "a log of what the DualSense option reads from the game, for development",
         'GTAIV_MODS': "the General tab's Load mods (kModsKey), on, not a kFixes row",
         'GTAIV_SYSTEM_LANGUAGE': "the General tab's Language (kSystemLanguageKey), on, not a kFixes row",
+        'GTAIV_RT_PBR': "the Advanced tab's PBR reflections (kPbrKey), on, not a kFixes row",
         'GTAIV_RT_BOUNCE': "ray tracing: the sun's light bounced once, a development switch",
         'GTAIV_RT_OCCLUSION': 'ray tracing: ambient occlusion of its own, a development switch',
         'GTAIV_RT_FORWARD_LIGHTS': "ray tracing: the forward shaders' lamps shadowed, a development switch",

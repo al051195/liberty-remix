@@ -30,6 +30,11 @@ NSString* const kMetalFXScaleKey = @"MetalFXScale";  // 0 native, 1 quality, 2 b
 // off unless the player asks for it, and only where ray tracing is on and
 // the GPU has it.
 NSString* const kDenoiserKey = @"Denoiser";
+// The traced reflections' material layer (GTAIV_RT_PBR): the G-buffer's
+// gloss and specular intensity as the lobe's roughness, for sharper
+// reflections on the surfaces the game weights as reflectors. On by
+// default, and only where reflections are traced.
+NSString* const kPbrKey = @"PbrReflections";
 // The sharpening after TAA and MetalFX: 0 off, 1 low, 2 medium, 3 high.
 // (The key keeps its name from when it was TAA's only.)
 NSString* const kTaaSharpeningKey = @"TaaSharpening";
@@ -336,7 +341,7 @@ NSString* ModsFolder() {
 // The defaults of every option (the player's choices override them).
 void RegisterDefaults(NSUserDefaults* d) {
   NSMutableDictionary* defaults =
-      [NSMutableDictionary dictionaryWithDictionary:@{kHudKey : @YES, kTouchKey : @YES, kSkipIntroKey : @YES, kFastLoadingKey : @YES, kModsKey : @YES, kStunPunchKey : @YES, kExecutionsKey : @YES, kContinueKey : @YES, kSystemLanguageKey : @YES, kMetalFXScaleKey : @1, kTaaSharpeningKey : @2, kAntiAliasingKey : @3, kDenoiserKey : @NO}];
+      [NSMutableDictionary dictionaryWithDictionary:@{kHudKey : @YES, kTouchKey : @YES, kSkipIntroKey : @YES, kFastLoadingKey : @YES, kModsKey : @YES, kStunPunchKey : @YES, kExecutionsKey : @YES, kContinueKey : @YES, kSystemLanguageKey : @YES, kMetalFXScaleKey : @1, kTaaSharpeningKey : @2, kAntiAliasingKey : @3, kDenoiserKey : @NO, kPbrKey : @YES}];
   for (const Fix& f : kFixes) defaults[f.key] = @(f.on);
   for (const ShaderChoice& sc : kShaderChoices) defaults[sc.key] = @(sc.def);
   [d registerDefaults:defaults];
@@ -405,6 +410,11 @@ void ApplyOptions(NSUserDefaults* d) {
   } else {
     setenv("GTAIV_RT_DENOISE", "0", 1);
   }
+  // The reflections' material layer (GTAIV_RT_PBR): on by default where
+  // reflections are traced; with shadows only or ray tracing off, off (the
+  // denoiser's roughness guide then stays the game's gloss).
+  const bool pbr = RayTracingIndex(d) >= 2 && [d boolForKey:kPbrKey];
+  setenv("GTAIV_RT_PBR", pbr ? "1" : "0", 1);
   setenv("RECOMP_SHARPNESS", SharpnessFor([d integerForKey:kTaaSharpeningKey]), 1);
   if (const char* curve = OutputCurveFor([d integerForKey:kConsoleGammaKey]))
     setenv("RECOMP_OUTPUT_CURVE", curve, 1);
